@@ -976,6 +976,26 @@ impl ProcessManager<'_> {
                     game_executable_path.display()
                 );
                 command.env("APPIMAGE_EXTRACT_AND_RUN", "1");
+
+                // The runtime extracts to $TMPDIR/appimage_extracted_<md5 of
+                // the AppImage>, the same folder every launch, and only
+                // deletes it once the game exits on its own. A launch that
+                // was killed (Stop, or a Steam Deck suspended mid-game)
+                // leaves it behind, and the next extraction then fails on
+                // whatever it can't overwrite there ("fopen error:
+                // Permission denied", "Failed to extract AppImage", exit
+                // 127) - on every launch until /tmp is cleared. Give each
+                // game its own extraction folder, emptied before launch, so
+                // nothing a previous run left can get in the way.
+                match fresh_appimage_extract_dir(&meta.id) {
+                    Ok(dir) => {
+                        command.env("TMPDIR", dir);
+                    }
+                    Err(e) => warn!(
+                        "{}: couldn't prepare an AppImage extraction folder, using the default: {e}",
+                        meta.id
+                    ),
+                }
             }
         }
 
@@ -1310,6 +1330,40 @@ fn is_appimage(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("appimage"))
+}
+
+// An empty folder for one game's AppImage to extract itself into (see the
+// launch code). Whatever a previous launch left there is removed first; the
+// runtime extracts directories as 0700, but the game may have changed the
+// modes of what it unpacked, so they're made writable before removing.
+#[cfg(target_os = "linux")]
+fn fresh_appimage_extract_dir(game_id: &str) -> io::Result<PathBuf> {
+    let dir = DATA_ROOT_DIR.join("appimage").join(game_id);
+    if std::fs::symlink_metadata(&dir).is_ok() && std::fs::remove_dir_all(&dir).is_err() {
+        make_dirs_writable(&dir);
+        std::fs::remove_dir_all(&dir)?;
+    }
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+#[cfg(target_os = "linux")]
+fn make_dirs_writable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    // symlink_metadata: never follow a link out of the folder.
+    let Ok(metadata) = std::fs::symlink_metadata(dir) else {
+        return;
+    };
+    if !metadata.is_dir() {
+        return;
+    }
+    let mode = metadata.permissions().mode();
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o700));
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            make_dirs_writable(&entry.path());
+        }
+    }
 }
 
 // Resolves the fusermount helper's absolute path by searching PATH

@@ -121,7 +121,7 @@ pub async fn fetch_library_logic(
         }
         // We should always have a cache of the object
         // Pass db_handle because otherwise we get a gridlock
-        let game = match get_cached_object::<Game>(&meta.id.clone()) {
+        let game = match get_cached_object::<Game>(&format!("game/{}", meta.id)) {
             Ok(game) => game,
             Err(err) => {
                 warn!(

@@ -4,21 +4,24 @@ use database::{
     borrow_db_checked, borrow_db_mut_checked,
     models::data::{InstalledGameType, UserConfiguration},
 };
-use log::{debug, error, warn};
+use log::{debug, info, warn};
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use remote::{
-    auth::generate_authorization_header, error::RemoteAccessError, requests::generate_url,
-    utils::DROP_CLIENT_ASYNC,
+    auth::generate_authorization_header,
+    error::RemoteAccessError,
+    requests::generate_url,
+    utils::{DROP_CLIENT_ASYNC, DROP_CLIENT_SYNC},
 };
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::fs::{read_dir, remove_dir, remove_dir_all, remove_file};
-use std::path::Path;
+use std::fs::{remove_dir, remove_file};
+use std::path::{Path, PathBuf};
 use std::thread::spawn;
 use tauri::AppHandle;
 use utils::app_emit;
 
-use crate::downloads::drop_data::{DROPDATA_PATH, DropData, InstalledFileRecord, hash_file};
+use crate::downloads::drop_data::{DROPDATA_PATH, DropData, hash_file};
 use crate::proton_defaults::apply_proton_defaults;
 use crate::state::{GameStatusManager, GameStatusWithTransient};
 
@@ -143,27 +146,7 @@ pub fn uninstall_game_logic(meta: DownloadableMetadata, app_handle: &AppHandle) 
         return;
     };
 
-    if let Some((_, install_dir, verify)) = match previous_state {
-        GameDownloadStatus::Installed {
-            install_type,
-            version_id: version_name,
-            install_dir,
-            update_available: _,
-        } => {
-            // Only a completed install has trustworthy hashes to verify
-            // against - a cancelled/partial install's server_hash was
-            // recorded for the *target* file list before any bytes were
-            // necessarily written, so an incomplete file would look
-            // "modified" and get wrongly preserved. For those, delete
-            // unconditionally, same as before this verification existed.
-            let verify = matches!(
-                install_type,
-                InstalledGameType::Installed | InstalledGameType::SetupRequired
-            );
-            Some((version_name, install_dir, verify))
-        }
-        _ => None,
-    } {
+    if let GameDownloadStatus::Installed { install_dir, .. } = previous_state {
         db_handle
             .applications
             .transient_statuses
@@ -173,7 +156,7 @@ pub fn uninstall_game_logic(meta: DownloadableMetadata, app_handle: &AppHandle) 
 
         let app_handle = app_handle.clone();
         spawn(move || {
-            uninstall_files(&install_dir, verify);
+            uninstall_files(&install_dir, &meta);
             let mut db_handle = borrow_db_mut_checked();
             db_handle.applications.transient_statuses.remove(&meta);
             db_handle
@@ -201,119 +184,203 @@ pub fn uninstall_game_logic(meta: DownloadableMetadata, app_handle: &AppHandle) 
     }
 }
 
-// Removes only what Drop actually put in `install_dir`, leaving anything the
-// user placed there themselves (mods, extra saves, unrelated files) alone -
-// and, when `verify` is true, also leaving behind any tracked file whose
-// content no longer matches what was installed (e.g. a game that wrote save
-// data or self-patched a file into its own install folder).
+// What a file Drop may have installed has to contain for uninstall to
+// remove it.
+enum Expected {
+    // Drop had started writing this file and hadn't finished: what's there
+    // is Drop's own half-written file (see `pending_hash`).
+    PartialWrite,
+    // The content Drop installed. Removed only while it's still exactly that.
+    Content(String),
+    // Nothing to check it against, so it stays.
+    Unknown,
+}
+
+// Removes what Drop installed in `install_dir` and nothing else: a file is
+// deleted only when it's provably the content Drop put there, unchanged.
+// Anything the player (or the game) changed, added or replaced, and any file
+// that can't be checked, stays where it is. The folder itself only goes once
+// it's empty.
 //
-// We know exactly which files were installed from `.dropdata`'s
-// `installed_files` (populated during download/update, see `drop_data.rs`).
-// If that manifest can't be read or is empty - e.g. a game installed before
-// this tracking existed, or one imported by pointing Drop at an existing
-// folder - we have no way to tell "ours" from "not ours" apart, so we fall
-// back to the old behavior of removing the whole directory rather than
-// silently leaving orphaned game files behind.
-fn uninstall_files(install_dir: &str, verify: bool) {
+// What Drop installed comes from `.dropdata`'s `installed_files`. A file
+// recorded without a hash, or a whole install with no record (installed
+// before files were tracked, or imported from an existing folder), is checked
+// against the server's hashes for the installed version instead; if those
+// can't be had either (offline, old server), the file is kept.
+fn uninstall_files(install_dir: &str, meta: &DownloadableMetadata) {
     let install_dir = Path::new(install_dir);
 
-    let installed_files = match DropData::read(install_dir) {
+    let records = match DropData::read(install_dir) {
         Ok(drop_data) => drop_data.get_installed_files(),
         Err(e) => {
             debug!("no readable .dropdata in {}: {e}", install_dir.display());
-            Default::default()
+            HashMap::new()
         }
     };
 
-    if installed_files.is_empty() {
-        warn!(
-            "no install manifest for {}, removing entire directory",
-            install_dir.display()
-        );
-        if let Err(e) = remove_dir_all(install_dir) {
-            error!("{e}");
-        }
-        return;
-    }
-
-    let decisions: Vec<(String, bool)> = installed_files
-        .into_par_iter()
-        .map(|(relative_path, record)| {
-            let keep = verify && should_keep(install_dir, &relative_path, &record);
-            (relative_path, keep)
+    let mut expected: HashMap<String, Expected> = records
+        .iter()
+        .map(|(path, record)| {
+            let expected = if record.pending_hash.is_some() {
+                Expected::PartialWrite
+            } else if let Some(baseline) = record.baseline() {
+                Expected::Content(baseline.to_string())
+            } else {
+                Expected::Unknown
+            };
+            (path.clone(), expected)
         })
         .collect();
 
-    for (relative_path, keep) in decisions {
+    if records.is_empty() || expected.values().any(|e| matches!(e, Expected::Unknown)) {
+        match fetch_server_hashes(meta) {
+            Ok(server) => {
+                let untracked = records.is_empty();
+                for (path, hash) in server {
+                    match expected.get_mut(&path) {
+                        Some(e @ Expected::Unknown) => *e = Expected::Content(hash),
+                        Some(_) => {}
+                        None if untracked => {
+                            expected.insert(path, Expected::Content(hash));
+                        }
+                        None => {}
+                    }
+                }
+            }
+            Err(e) => warn!(
+                "couldn't fetch the server's file hashes for {} ({e}); files Drop has no hash for are kept",
+                meta.id
+            ),
+        }
+    }
+
+    let decisions: Vec<(String, bool)> = expected
+        .into_par_iter()
+        .map(|(relative_path, expected)| {
+            let remove = is_safe_relative(&relative_path)
+                && is_unchanged(&install_dir.join(&relative_path), &expected);
+            (relative_path, remove)
+        })
+        .collect();
+
+    let mut kept = 0usize;
+    let mut parents = HashSet::new();
+    for (relative_path, remove) in decisions {
         let file_path = install_dir.join(&relative_path);
-        if keep {
-            warn!(
-                "{} was modified after install, keeping it",
-                file_path.display()
-            );
+        if !remove {
+            if fs::symlink_metadata(&file_path).is_ok() {
+                kept += 1;
+                info!(
+                    "keeping {}: not verifiably what Drop installed",
+                    file_path.display()
+                );
+            }
             continue;
         }
-        if let Err(e) = remove_file(&file_path)
-            && e.kind() != std::io::ErrorKind::NotFound
+        match remove_file(&file_path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => warn!("failed to remove {}: {e}", file_path.display()),
+        }
+        let mut parent = Path::new(&relative_path).parent();
+        while let Some(dir) = parent
+            && !dir.as_os_str().is_empty()
         {
-            warn!(
-                "failed to remove installed file {}: {e}",
-                file_path.display()
-            );
+            parents.insert(dir.to_path_buf());
+            parent = dir.parent();
         }
     }
     let _ = remove_file(install_dir.join(DROPDATA_PATH));
 
-    remove_empty_dirs(install_dir);
-    // Only actually disappears if it's now empty, i.e. nothing foreign (or
-    // preserved-as-modified) was left behind. Fails silently otherwise.
+    // Folders Drop's files were in, deepest first; `remove_dir` only removes
+    // one that's now empty. Never through a link, which would reach a
+    // folder outside the install.
+    let mut parents: Vec<PathBuf> = parents.into_iter().collect();
+    parents.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    for dir in parents {
+        if is_real_dir_within(install_dir, &dir) {
+            let _ = remove_dir(install_dir.join(dir));
+        }
+    }
     let _ = remove_dir(install_dir);
+
+    if kept > 0 {
+        warn!(
+            "uninstalled {}, keeping {kept} file(s) in {} that changed since install or couldn't be verified",
+            meta.id,
+            install_dir.display()
+        );
+    }
 }
 
-// Whether a tracked file has changed since install and should be preserved
-// rather than deleted. Never dereferences symlinks to hash them - a
-// game-controlled (or malicious) symlink could point at an arbitrary or
-// unbounded target outside the install dir - so symlinks are always safe to
-// delete, matching pre-verification behavior for them.
-fn should_keep(install_dir: &Path, relative_path: &str, record: &InstalledFileRecord) -> bool {
-    let file_path = install_dir.join(relative_path);
-
-    let Ok(metadata) = fs::symlink_metadata(&file_path) else {
-        return false; // already gone, nothing to keep
+// Whether the file at `path` is still what Drop put there. Anything that
+// can't be read, or isn't a file or link, counts as changed.
+fn is_unchanged(path: &Path, expected: &Expected) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
     };
-    // A link is one of the things Drop installs, and `hash_file` identifies
-    // it by its target without following it, so it's checked against the
-    // baseline like any other file rather than deleted unexamined.
     if !metadata.is_file() && !metadata.is_symlink() {
         return false;
     }
-
-    let Ok(current_hash) = hash_file(&file_path) else {
-        return false;
-    };
-
-    match record.server_hash.as_deref().or(record.client_hash.as_deref()) {
-        Some(known_good) => current_hash != known_good,
-        // No baseline recorded at all (e.g. installed before hash tracking
-        // existed) - preserve the old, unverified delete behavior.
-        None => false,
+    match expected {
+        Expected::PartialWrite => true,
+        // `hash_file` identifies a link by its target and never follows it.
+        Expected::Content(baseline) => hash_file(path).is_ok_and(|hash| &hash == baseline),
+        Expected::Unknown => false,
     }
 }
 
-// Recursively removes directories left empty after `uninstall_files` deletes
-// tracked files, without touching directories that still hold other content.
-fn remove_empty_dirs(dir: &Path) {
-    let Ok(entries) = read_dir(dir) else {
-        return;
-    };
+// A path the manifest gave us must stay inside the install folder.
+fn is_safe_relative(path: &str) -> bool {
+    let path = Path::new(path);
+    !path.as_os_str().is_empty()
+        && path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
 
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            remove_empty_dirs(&path);
-            let _ = remove_dir(&path);
-        }
+// Whether every component of `relative` under `base` is a real directory,
+// not a link to one.
+fn is_real_dir_within(base: &Path, relative: &Path) -> bool {
+    let mut current = base.to_path_buf();
+    relative.components().all(|component| {
+        current.push(component);
+        fs::symlink_metadata(&current).is_ok_and(|m| m.is_dir())
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerFileHashes {
+    #[serde(default)]
+    file_hashes: HashMap<String, String>,
+}
+
+// The server's whole-file hashes for the installed version, for files Drop
+// has no hash of its own for.
+fn fetch_server_hashes(
+    meta: &DownloadableMetadata,
+) -> Result<HashMap<String, String>, RemoteAccessError> {
+    let url = generate_url(
+        &["/api/v1/client/game/manifest"],
+        &[
+            ("id", &meta.id),
+            ("version", &meta.version),
+            ("previous", ""),
+            ("refresh", "false"),
+        ],
+    )?;
+    let response = DROP_CLIENT_SYNC
+        .get(url)
+        .header("Authorization", generate_authorization_header())
+        .send()?;
+    if !response.status().is_success() {
+        return Err(RemoteAccessError::ManifestDownloadFailed(
+            response.status(),
+            response.text().unwrap_or_default(),
+        ));
     }
+    Ok(response.json::<ServerFileHashes>()?.file_hashes)
 }
 
 pub fn get_current_meta(game_id: &String) -> Option<DownloadableMetadata> {

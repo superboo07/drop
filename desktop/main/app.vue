@@ -15,6 +15,7 @@
       <ModalStack />
       <ClientUpdateModal />
       <FileConflictModal v-if="route.path !== '/launch-picker'" />
+      <UninstallChoicesModal v-if="route.path !== '/launch-picker'" />
       <WinetricksToasts v-if="route.path !== '/launch-picker'" />
     </NuxtLayout>
   </template>

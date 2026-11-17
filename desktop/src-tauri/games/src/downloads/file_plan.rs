@@ -87,6 +87,7 @@ pub fn compute_plan(
     file_list: &HashMap<String, String>,
     file_hashes: &HashMap<String, String>,
     disk: &mut dyn Disk,
+    reinstall: bool,
 ) -> FilePlan {
     let mut plan = FilePlan::default();
 
@@ -128,7 +129,18 @@ pub fn compute_plan(
         };
 
         if !update_changes {
-            plan.unchanged.insert(path.clone(), current);
+            // Reinstalling the version that's already there is the player
+            // asking for the original files back, so any file that isn't the
+            // original is offered to them rather than left as it is.
+            if reinstall && target.is_some() && current.is_some() {
+                plan.conflicts.push(FileConflict {
+                    path: path.clone(),
+                    kind: ConflictKind::Changed,
+                    target_hash: target,
+                });
+            } else {
+                plan.unchanged.insert(path.clone(), current);
+            }
         } else if !player_changed {
             plan.write.insert(path.clone(), target);
         } else if target.is_some()
@@ -204,7 +216,10 @@ pub fn compute_untracked_plan(
 
     let asked: HashSet<&String> = plan.conflicts.iter().map(|c| &c.path).collect();
     for path in file_list.keys() {
-        if !plan.write.contains_key(path) && !plan.unchanged.contains_key(path) && !asked.contains(path) {
+        if !plan.write.contains_key(path)
+            && !plan.unchanged.contains_key(path)
+            && !asked.contains(path)
+        {
             plan.unchanged.insert(path.clone(), None);
         }
     }
@@ -296,7 +311,49 @@ impl Disk for InstallDisk {
 pub struct PendingConflicts {
     pub meta: DownloadableMetadata,
     pub game_name: String,
+    /// A reinstall of the installed version rather than an update.
+    pub reinstall: bool,
     pub conflicts: Vec<FileConflict>,
+    /// Size and age of each conflicting file, by path, to help the player
+    /// recognise it.
+    pub details: HashMap<String, FileDetails>,
+}
+
+/// What the player is shown about a file of theirs: its size, and when it
+/// was last changed (milliseconds since the Unix epoch).
+#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDetails {
+    pub size: Option<u64>,
+    pub modified_ms: Option<u64>,
+}
+
+impl FileDetails {
+    /// Read from the file itself, never through a link.
+    pub fn of(path: &Path) -> Self {
+        let Ok(metadata) = fs::symlink_metadata(path) else {
+            return Self::default();
+        };
+        let modified_ms = metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .and_then(|d| u64::try_from(d.as_millis()).ok());
+        Self {
+            size: Some(metadata.len()),
+            modified_ms,
+        }
+    }
+
+    pub fn for_paths<'a>(
+        base_path: &Path,
+        paths: impl IntoIterator<Item = &'a String>,
+    ) -> HashMap<String, Self> {
+        paths
+            .into_iter()
+            .map(|path| (path.clone(), Self::of(&base_path.join(path))))
+            .collect()
+    }
 }
 
 struct PendingEntry {
@@ -384,7 +441,13 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        compute_plan(&map(records), &list, &hashes, &mut FakeDisk(map(disk)))
+        compute_plan(
+            &map(records),
+            &list,
+            &hashes,
+            &mut FakeDisk(map(disk)),
+            false,
+        )
     }
 
     #[test]
@@ -651,7 +714,7 @@ mod tests {
             ("edited.ini", "v2-ini".to_string()),
         ]);
 
-        let p = compute_plan(&records, &list, &hashes, &mut install.disk());
+        let p = compute_plan(&records, &list, &hashes, &mut install.disk(), false);
         assert_eq!(p.write.keys().collect::<Vec<_>>(), ["untouched.pak"]);
         assert_eq!(p.conflicts.len(), 1);
         assert_eq!(p.conflicts[0].path, "edited.ini");
@@ -680,7 +743,7 @@ mod tests {
             ("repointed", rec("some-other-target", "v1")),
         ]);
 
-        let p = compute_plan(&records, &list, &HashMap::new(), &mut install.disk());
+        let p = compute_plan(&records, &list, &HashMap::new(), &mut install.disk(), false);
         assert_eq!(p.write.keys().collect::<Vec<_>>(), ["link"]);
         assert_eq!(p.conflicts.len(), 1);
         assert_eq!(p.conflicts[0].path, "repointed");
@@ -691,6 +754,7 @@ mod tests {
             &HashMap::new(),
             &HashMap::new(),
             &mut install.disk(),
+            false,
         );
         assert_eq!(p.delete, ["link"]);
         assert!(p.conflicts.is_empty());
@@ -716,6 +780,8 @@ mod tests {
                 DownloadType::Game,
             ),
             game_name: "Test".into(),
+            reinstall: false,
+            details: HashMap::new(),
             conflicts: vec![FileConflict {
                 path: "a".into(),
                 kind: ConflictKind::Changed,
@@ -752,6 +818,8 @@ mod tests {
                 DownloadType::Game,
             ),
             game_name: "Test".into(),
+            reinstall: false,
+            details: HashMap::new(),
             conflicts: vec![],
         });
         clear_pending(game_id);

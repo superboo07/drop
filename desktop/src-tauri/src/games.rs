@@ -12,6 +12,7 @@ use games::{
     downloads::error::LibraryError,
     library::{FetchGameStruct, Game, get_current_meta, uninstall_game_logic},
     state::{GameStatusManager, GameStatusWithTransient},
+    uninstall::{self, PendingUninstall},
 };
 use log::warn;
 use process::PROCESS_MANAGER;
@@ -132,7 +133,7 @@ pub async fn fetch_library_logic(
                  * We can't return a dummy object here because it needs to be in the cache to work
                  * So we uninstall the game so we don't "lose" it
                  */
-                uninstall_game_logic(meta.clone(), &app_handle);
+                uninstall_game_logic(meta.clone(), &app_handle, false);
                 continue;
             }
         };
@@ -380,9 +381,37 @@ pub fn uninstall_game(game_id: String, app_handle: AppHandle) -> Result<(), Libr
         Some(data) => data,
         None => return Err(LibraryError::MetaNotFound(game_id)),
     };
-    uninstall_game_logic(meta, &app_handle);
+    uninstall_game_logic(meta, &app_handle, true);
 
     Ok(())
+}
+
+/// Uninstalls waiting on the player to say which changed files to delete,
+/// for a window that opens after the prompt was first sent.
+#[tauri::command]
+pub fn fetch_uninstall_choices() -> Vec<PendingUninstall> {
+    uninstall::list_pending()
+}
+
+/// The player's answer to an uninstall prompt: the changed files to delete
+/// along with Drop's own. Anything not listed is kept.
+#[tauri::command]
+pub fn resolve_uninstall_choices(game_id: String, delete: Vec<String>) -> Result<(), String> {
+    if uninstall::answer_pending(&game_id, Some(delete.into_iter().collect())) {
+        Ok(())
+    } else {
+        Err("This uninstall isn't waiting for an answer any more.".to_string())
+    }
+}
+
+/// Calls off an uninstall that's waiting on the player: nothing is deleted.
+#[tauri::command]
+pub fn cancel_uninstall(game_id: String) -> Result<(), String> {
+    if uninstall::answer_pending(&game_id, None) {
+        Ok(())
+    } else {
+        Err("This uninstall isn't waiting for an answer any more.".to_string())
+    }
 }
 
 #[tauri::command]

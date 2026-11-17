@@ -9,102 +9,48 @@
         </span>
         <div class="min-w-0">
           <h3 class="text-lg font-semibold text-zinc-100">
-            Update {{ current.gameName }}
+            {{ current.reinstall ? "Reinstall" : "Update" }}
+            {{ current.gameName }}
           </h3>
-          <p class="mt-1 text-sm text-zinc-400">
-            You've changed {{ current.conflicts.length }}
-            {{ current.conflicts.length === 1 ? "file" : "files" }} that this
-            update also changes or removes. Choose what to do with each one.
+          <p v-if="current.reinstall" class="mt-1 text-sm text-zinc-400">
+            {{ fileCount }} changed since Drop installed
+            {{ current.conflicts.length === 1 ? "it" : "them" }}. Tick the ones
+            you want to keep. The rest are replaced with the original files.
+          </p>
+          <p v-else class="mt-1 text-sm text-zinc-400">
+            You've changed {{ fileCount }} that this update also changes or
+            removes. Tick the ones you want to keep. Files you keep may not
+            work with the new version.
           </p>
         </div>
       </div>
 
-      <div
+      <KeepFilesList
         v-if="current"
-        class="max-h-80 overflow-y-auto rounded-lg bg-zinc-950 ring-1 ring-zinc-800"
-      >
-        <table class="w-full text-sm">
-          <thead class="sticky top-0 bg-zinc-950">
-            <tr class="text-xs uppercase tracking-wider text-zinc-500">
-              <th class="px-3 py-2 text-center font-semibold">Overwrite</th>
-              <th class="px-3 py-2 text-center font-semibold">Keep mine</th>
-              <th class="px-3 py-2 text-left font-semibold">File</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-zinc-800">
-            <tr v-for="conflict in current.conflicts" :key="conflict.path">
-              <td class="px-3 py-2 text-center">
-                <input
-                  v-model="choices[conflict.path]"
-                  type="radio"
-                  value="Overwrite"
-                  :name="conflict.path"
-                  :aria-label="`${overwriteLabel(conflict)} ${conflict.path}`"
-                  class="size-4 accent-blue-600"
-                />
-              </td>
-              <td class="px-3 py-2 text-center">
-                <input
-                  v-model="choices[conflict.path]"
-                  type="radio"
-                  value="Keep"
-                  :name="conflict.path"
-                  :aria-label="`Keep my ${conflict.path}`"
-                  class="size-4 accent-blue-600"
-                />
-              </td>
-              <td class="px-3 py-2 min-w-0">
-                <span class="block truncate font-mono text-zinc-200">{{
-                  conflict.path
-                }}</span>
-                <span
-                  v-if="conflict.kind === 'Removed'"
-                  class="text-xs text-zinc-500"
-                  >Removed in this version. Overwriting deletes it.</span
-                >
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <div v-if="current" class="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          class="rounded-md bg-zinc-800 px-3 py-1.5 text-sm font-semibold text-zinc-100 hover:bg-zinc-700"
-          @click="setAll('Overwrite')"
-        >
-          Overwrite all
-        </button>
-        <button
-          type="button"
-          class="rounded-md bg-zinc-800 px-3 py-1.5 text-sm font-semibold text-zinc-100 hover:bg-zinc-700"
-          @click="setAll('Keep')"
-        >
-          Keep all
-        </button>
-        <p class="text-xs text-zinc-500">
-          Files you keep may not work with the new version.
-        </p>
-      </div>
+        v-model="keep"
+        :files="files"
+        kept-label="Kept as is"
+        :dropped-label="current.reinstall ? 'Restored' : 'Replaced'"
+        :drop-all-label="current.reinstall ? 'Restore all' : 'Replace all'"
+        :dropping-word="current.reinstall ? 'Restoring' : 'Replacing'"
+      />
 
       <p v-if="error" class="text-sm text-red-400">{{ error }}</p>
     </template>
     <template #buttons>
       <LoadingButton
         :loading="submitting"
-        :disabled="!allAnswered"
         class="w-full sm:w-auto"
         @click="submit"
       >
-        Continue
+        {{ current?.reinstall ? "Reinstall" : "Continue" }}
       </LoadingButton>
       <button
         type="button"
         class="mt-3 inline-flex w-full justify-center rounded-md bg-zinc-900 px-3 py-2 text-sm font-semibold text-zinc-100 ring-1 ring-inset ring-zinc-700 hover:bg-zinc-950 sm:mt-0 sm:w-auto"
         @click="cancelDownload"
       >
-        Cancel update
+        {{ current?.reinstall ? "Cancel reinstall" : "Cancel update" }}
       </button>
     </template>
   </ModalTemplate>
@@ -115,19 +61,24 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ExclamationTriangleIcon } from "@heroicons/vue/24/outline";
 import type { DownloadableMetadata } from "~/types";
+import type { KeepFile } from "~/components/KeepFilesList.vue";
 
 type Choice = "Overwrite" | "Keep";
 type FileConflict = { path: string; kind: "Changed" | "Removed" };
+type FileDetails = { size: number | null; modifiedMs: number | null };
 type PendingConflicts = {
   meta: DownloadableMetadata;
   gameName: string;
+  reinstall: boolean;
   conflicts: FileConflict[];
+  details: Record<string, FileDetails>;
 };
 
 // Downloads waiting on the player, oldest first; one is shown at a time.
 const pending = ref<PendingConflicts[]>([]);
 const current = computed(() => pending.value[0]);
-const choices = ref<Record<string, Choice>>({});
+// Path -> keep the player's copy. Everything starts kept.
+const keep = ref<Record<string, boolean>>({});
 const submitting = ref(false);
 const error = ref<string | undefined>();
 
@@ -138,19 +89,20 @@ const open = computed({
   set: () => {},
 });
 
-const allAnswered = computed(
-  () =>
-    current.value?.conflicts.every((c) => choices.value[c.path]) ?? false,
+const fileCount = computed(() => {
+  const n = current.value?.conflicts.length ?? 0;
+  return `${n} ${n === 1 ? "file" : "files"}`;
+});
+
+const files = computed<KeepFile[]>(() =>
+  (current.value?.conflicts ?? []).map((conflict) => ({
+    path: conflict.path,
+    ...current.value?.details[conflict.path],
+    ...(conflict.kind === "Removed"
+      ? { note: "Not in this version", droppedLabel: "Deleted" }
+      : {}),
+  })),
 );
-
-function overwriteLabel(conflict: FileConflict) {
-  return conflict.kind === "Removed" ? "Delete" : "Overwrite";
-}
-
-function setAll(choice: Choice) {
-  for (const conflict of current.value?.conflicts ?? [])
-    choices.value[conflict.path] = choice;
-}
 
 function add(entry: PendingConflicts) {
   pending.value = [
@@ -163,19 +115,31 @@ function remove(gameId: string) {
   pending.value = pending.value.filter((p) => p.meta.id !== gameId);
 }
 
-watch(current, () => {
-  choices.value = {};
-  error.value = undefined;
-});
+watch(
+  current,
+  (entry) => {
+    keep.value = Object.fromEntries(
+      (entry?.conflicts ?? []).map((c) => [c.path, true]),
+    );
+    error.value = undefined;
+  },
+  { immediate: true },
+);
 
 async function submit() {
   if (!current.value) return;
   submitting.value = true;
   error.value = undefined;
   try {
+    const choices: Record<string, Choice> = Object.fromEntries(
+      current.value.conflicts.map((c) => [
+        c.path,
+        keep.value[c.path] ? "Keep" : "Overwrite",
+      ]),
+    );
     await invoke("resolve_file_conflicts", {
       gameId: current.value.meta.id,
-      choices: choices.value,
+      choices,
     });
     remove(current.value.meta.id);
   } catch (e) {

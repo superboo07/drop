@@ -27,13 +27,25 @@ pub async fn download_game(
         download_type: DownloadType::Game,
     };
 
-    {
+    // Pressing install on the version that's already fully installed is a
+    // reinstall: the player gets to choose which of their changed files to
+    // swap back for the originals.
+    let reinstall = {
         let db = borrow_db_checked();
         let status = db.applications.transient_statuses.get(&meta);
 
         if status.is_some() {
             return Ok(());
         }
+
+        matches!(
+            db.applications.game_statuses.get(&meta.id),
+            Some(GameDownloadStatus::Installed {
+                install_type: InstalledGameType::Installed | InstalledGameType::SetupRequired,
+                version_id,
+                ..
+            }) if *version_id == meta.version
+        )
     };
 
     let configuration = UserConfiguration {
@@ -53,6 +65,7 @@ pub async fn download_game(
         sender,
         DOWNLOAD_MANAGER.clone_depot_manager(),
         configuration,
+        reinstall,
     )
     .await?;
 
@@ -110,6 +123,7 @@ pub async fn resume_download(game_id: String) -> Result<(), ApplicationDownloadE
             sender,
             DOWNLOAD_MANAGER.clone_depot_manager(),
             configuration,
+            false,
         )
         .await?,
     ) as Box<dyn Downloadable + Send + Sync>);

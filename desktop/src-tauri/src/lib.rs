@@ -296,6 +296,9 @@ pub fn run() {
             fetch_file_conflicts,
             resolve_file_conflicts,
             uninstall_game,
+            fetch_uninstall_choices,
+            resolve_uninstall_choices,
+            cancel_uninstall,
             // Processes
             launch_game,
             kill_game,

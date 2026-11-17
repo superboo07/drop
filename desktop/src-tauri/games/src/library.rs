@@ -4,26 +4,19 @@ use database::{
     borrow_db_checked, borrow_db_mut_checked,
     models::data::{InstalledGameType, UserConfiguration},
 };
-use log::{debug, info, warn};
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
+use log::{debug, warn};
 use remote::{
-    auth::generate_authorization_header,
-    error::RemoteAccessError,
-    requests::generate_url,
-    utils::{DROP_CLIENT_ASYNC, DROP_CLIENT_SYNC},
+    auth::generate_authorization_header, error::RemoteAccessError, requests::generate_url,
+    utils::DROP_CLIENT_ASYNC,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::fs::{remove_dir, remove_file};
-use std::path::{Path, PathBuf};
 use std::thread::spawn;
 use tauri::AppHandle;
 use utils::app_emit;
 
-use crate::downloads::drop_data::{DROPDATA_PATH, DropData, hash_file};
 use crate::proton_defaults::apply_proton_defaults;
 use crate::state::{GameStatusManager, GameStatusWithTransient};
+use crate::uninstall::uninstall_files;
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct FetchGameStruct {
@@ -87,7 +80,13 @@ pub fn set_partially_installed(
     app_handle: Option<&AppHandle>,
     configuration: UserConfiguration,
 ) {
-    set_partially_installed_db(&mut borrow_db_mut_checked(), meta, install_dir, app_handle, configuration);
+    set_partially_installed_db(
+        &mut borrow_db_mut_checked(),
+        meta,
+        install_dir,
+        app_handle,
+        configuration,
+    );
 }
 
 pub fn set_partially_installed_db(
@@ -122,9 +121,20 @@ pub fn set_partially_installed_db(
     }
 }
 
-pub fn uninstall_game_logic(meta: DownloadableMetadata, app_handle: &AppHandle) {
+/// Uninstalls a game. With `ask`, files the player changed are put to them
+/// before anything is deleted (see `uninstall::uninstall_files`), and they
+/// can call it off; without it (nobody is there to answer), those files are
+/// kept.
+pub fn uninstall_game_logic(meta: DownloadableMetadata, app_handle: &AppHandle, ask: bool) {
     debug!("triggered uninstall for agent");
     let mut db_handle = borrow_db_mut_checked();
+    if matches!(
+        db_handle.applications.transient_statuses.get(&meta),
+        Some(ApplicationTransientStatus::Uninstalling {})
+    ) {
+        debug!("{} is already being uninstalled", meta.id);
+        return;
+    }
     db_handle
         .applications
         .transient_statuses
@@ -139,35 +149,24 @@ pub fn uninstall_game_logic(meta: DownloadableMetadata, app_handle: &AppHandle) 
 
     let previous_state = db_handle.applications.game_statuses.get(&meta.id).cloned();
 
-    let previous_state = if let Some(state) = previous_state {
-        state
-    } else {
-        warn!("uninstall job doesn't have previous state, failing silently");
-        return;
-    };
-
-    if let GameDownloadStatus::Installed { install_dir, .. } = previous_state {
-        db_handle
-            .applications
-            .transient_statuses
-            .insert(meta.clone(), ApplicationTransientStatus::Uninstalling {});
-
+    if let Some(GameDownloadStatus::Installed { install_dir, .. }) = previous_state {
         drop(db_handle);
 
         let app_handle = app_handle.clone();
         spawn(move || {
-            uninstall_files(&install_dir, &meta);
+            let uninstalled = uninstall_files(&install_dir, &meta, ask.then_some(&app_handle));
             let mut db_handle = borrow_db_mut_checked();
             db_handle.applications.transient_statuses.remove(&meta);
-            db_handle
-                .applications
-                .installed_game_version
-                .remove(&meta.id);
-            db_handle
-                .applications
-                .game_statuses
-                .insert(meta.id.clone(), GameDownloadStatus::Remote {});
-            let _ = db_handle.applications.transient_statuses.remove(&meta);
+            if uninstalled {
+                db_handle
+                    .applications
+                    .installed_game_version
+                    .remove(&meta.id);
+                db_handle
+                    .applications
+                    .game_statuses
+                    .insert(meta.id.clone(), GameDownloadStatus::Remote {});
+            }
 
             push_game_update(
                 &app_handle,
@@ -176,211 +175,24 @@ pub fn uninstall_game_logic(meta: DownloadableMetadata, app_handle: &AppHandle) 
                 GameStatusManager::fetch_state(&meta.id, &db_handle),
             );
 
-            debug!("uninstalled game id {}", meta.id);
+            if uninstalled {
+                debug!("uninstalled game id {}", meta.id);
+            }
             app_emit!(&app_handle, "update_library", ());
         });
     } else {
-        warn!("invalid previous state for uninstall, failing silently.");
-    }
-}
-
-// What a file Drop may have installed has to contain for uninstall to
-// remove it.
-enum Expected {
-    // Drop had started writing this file and hadn't finished: what's there
-    // is Drop's own half-written file (see `pending_hash`).
-    PartialWrite,
-    // The content Drop installed. Removed only while it's still exactly that.
-    Content(String),
-    // Nothing to check it against, so it stays.
-    Unknown,
-}
-
-// Removes what Drop installed in `install_dir` and nothing else: a file is
-// deleted only when it's provably the content Drop put there, unchanged.
-// Anything the player (or the game) changed, added or replaced, and any file
-// that can't be checked, stays where it is. The folder itself only goes once
-// it's empty.
-//
-// What Drop installed comes from `.dropdata`'s `installed_files`. A file
-// recorded without a hash, or a whole install with no record (installed
-// before files were tracked, or imported from an existing folder), is checked
-// against the server's hashes for the installed version instead; if those
-// can't be had either (offline, old server), the file is kept.
-fn uninstall_files(install_dir: &str, meta: &DownloadableMetadata) {
-    let install_dir = Path::new(install_dir);
-
-    let records = match DropData::read(install_dir) {
-        Ok(drop_data) => drop_data.get_installed_files(),
-        Err(e) => {
-            debug!("no readable .dropdata in {}: {e}", install_dir.display());
-            HashMap::new()
-        }
-    };
-
-    let mut expected: HashMap<String, Expected> = records
-        .iter()
-        .map(|(path, record)| {
-            let expected = if record.pending_hash.is_some() {
-                Expected::PartialWrite
-            } else if let Some(baseline) = record.baseline() {
-                Expected::Content(baseline.to_string())
-            } else {
-                Expected::Unknown
-            };
-            (path.clone(), expected)
-        })
-        .collect();
-
-    if records.is_empty() || expected.values().any(|e| matches!(e, Expected::Unknown)) {
-        match fetch_server_hashes(meta) {
-            Ok(server) => {
-                let untracked = records.is_empty();
-                for (path, hash) in server {
-                    match expected.get_mut(&path) {
-                        Some(e @ Expected::Unknown) => *e = Expected::Content(hash),
-                        Some(_) => {}
-                        None if untracked => {
-                            expected.insert(path, Expected::Content(hash));
-                        }
-                        None => {}
-                    }
-                }
-            }
-            Err(e) => warn!(
-                "couldn't fetch the server's file hashes for {} ({e}); files Drop has no hash for are kept",
-                meta.id
-            ),
-        }
-    }
-
-    let decisions: Vec<(String, bool)> = expected
-        .into_par_iter()
-        .map(|(relative_path, expected)| {
-            let remove = is_safe_relative(&relative_path)
-                && is_unchanged(&install_dir.join(&relative_path), &expected);
-            (relative_path, remove)
-        })
-        .collect();
-
-    let mut kept = 0usize;
-    let mut parents = HashSet::new();
-    for (relative_path, remove) in decisions {
-        let file_path = install_dir.join(&relative_path);
-        if !remove {
-            if fs::symlink_metadata(&file_path).is_ok() {
-                kept += 1;
-                info!(
-                    "keeping {}: not verifiably what Drop installed",
-                    file_path.display()
-                );
-            }
-            continue;
-        }
-        match remove_file(&file_path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => warn!("failed to remove {}: {e}", file_path.display()),
-        }
-        let mut parent = Path::new(&relative_path).parent();
-        while let Some(dir) = parent
-            && !dir.as_os_str().is_empty()
-        {
-            parents.insert(dir.to_path_buf());
-            parent = dir.parent();
-        }
-    }
-    let _ = remove_file(install_dir.join(DROPDATA_PATH));
-
-    // Folders Drop's files were in, deepest first; `remove_dir` only removes
-    // one that's now empty. Never through a link, which would reach a
-    // folder outside the install.
-    let mut parents: Vec<PathBuf> = parents.into_iter().collect();
-    parents.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
-    for dir in parents {
-        if is_real_dir_within(install_dir, &dir) {
-            let _ = remove_dir(install_dir.join(dir));
-        }
-    }
-    let _ = remove_dir(install_dir);
-
-    if kept > 0 {
         warn!(
-            "uninstalled {}, keeping {kept} file(s) in {} that changed since install or couldn't be verified",
-            meta.id,
-            install_dir.display()
+            "{} isn't installed ({previous_state:?}), nothing to uninstall",
+            meta.id
+        );
+        db_handle.applications.transient_statuses.remove(&meta);
+        push_game_update(
+            app_handle,
+            &meta.id,
+            None,
+            GameStatusManager::fetch_state(&meta.id, &db_handle),
         );
     }
-}
-
-// Whether the file at `path` is still what Drop put there. Anything that
-// can't be read, or isn't a file or link, counts as changed.
-fn is_unchanged(path: &Path, expected: &Expected) -> bool {
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    if !metadata.is_file() && !metadata.is_symlink() {
-        return false;
-    }
-    match expected {
-        Expected::PartialWrite => true,
-        // `hash_file` identifies a link by its target and never follows it.
-        Expected::Content(baseline) => hash_file(path).is_ok_and(|hash| &hash == baseline),
-        Expected::Unknown => false,
-    }
-}
-
-// A path the manifest gave us must stay inside the install folder.
-fn is_safe_relative(path: &str) -> bool {
-    let path = Path::new(path);
-    !path.as_os_str().is_empty()
-        && path
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)))
-}
-
-// Whether every component of `relative` under `base` is a real directory,
-// not a link to one.
-fn is_real_dir_within(base: &Path, relative: &Path) -> bool {
-    let mut current = base.to_path_buf();
-    relative.components().all(|component| {
-        current.push(component);
-        fs::symlink_metadata(&current).is_ok_and(|m| m.is_dir())
-    })
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ServerFileHashes {
-    #[serde(default)]
-    file_hashes: HashMap<String, String>,
-}
-
-// The server's whole-file hashes for the installed version, for files Drop
-// has no hash of its own for.
-fn fetch_server_hashes(
-    meta: &DownloadableMetadata,
-) -> Result<HashMap<String, String>, RemoteAccessError> {
-    let url = generate_url(
-        &["/api/v1/client/game/manifest"],
-        &[
-            ("id", &meta.id),
-            ("version", &meta.version),
-            ("previous", ""),
-            ("refresh", "false"),
-        ],
-    )?;
-    let response = DROP_CLIENT_SYNC
-        .get(url)
-        .header("Authorization", generate_authorization_header())
-        .send()?;
-    if !response.status().is_success() {
-        return Err(RemoteAccessError::ManifestDownloadFailed(
-            response.status(),
-            response.text().unwrap_or_default(),
-        ));
-    }
-    Ok(response.json::<ServerFileHashes>()?.file_hashes)
 }
 
 pub fn get_current_meta(game_id: &String) -> Option<DownloadableMetadata> {

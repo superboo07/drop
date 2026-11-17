@@ -39,8 +39,9 @@ use crate::state::GameStatusManager;
 use super::download_logic::download_game_chunk;
 use super::drop_data::{DropData, InstalledFileRecord, hash_file};
 use super::file_plan::{
-    ConflictChoice, FileConflict, FilePlan, InstallDisk, PendingConflicts, clear_pending,
-    compute_plan, compute_untracked_plan, file_metadata, register_pending, take_answer,
+    ConflictChoice, FileConflict, FileDetails, FilePlan, InstallDisk, PendingConflicts,
+    clear_pending, compute_plan, compute_untracked_plan, file_metadata, register_pending,
+    take_answer,
 };
 
 static RETRY_COUNT: usize = 3;
@@ -74,6 +75,9 @@ pub struct GameDownloadAgent {
     // once per agent - if the content is still missing afterwards, it's really
     // gone from the depots and no amount of resyncing will conjure it up.
     resynced_manifest: Mutex<bool>,
+    // The player pressed install on the version that's already installed:
+    // files they changed are offered back to them (see `compute_plan`).
+    reinstall: bool,
 }
 
 impl Debug for GameDownloadAgent {
@@ -89,6 +93,7 @@ impl GameDownloadAgent {
         sender: Sender<DownloadManagerSignal>,
         depot_manager: Arc<DepotManager>,
         configuration: UserConfiguration,
+        reinstall: bool,
     ) -> Result<Self, ApplicationDownloadError> {
         // Don't run by default
         let control_flag = DownloadThreadControl::new(DownloadThreadControlFlag::Stop);
@@ -134,6 +139,7 @@ impl GameDownloadAgent {
             depot_manager,
             configuration,
             resynced_manifest: Mutex::new(false),
+            reinstall,
         };
 
         result.ensure_manifest_exists().await?;
@@ -681,6 +687,7 @@ impl GameDownloadAgent {
     ) -> Result<Option<FilePlan>, ApplicationDownloadError> {
         let base_path = self.dropdata.base_path.clone();
         let (list, hashes) = (file_list.clone(), file_hashes.clone());
+        let reinstall = self.reinstall;
 
         let planned = if self.is_untracked_update() {
             // The server's list of what changed since the previous version.
@@ -699,7 +706,13 @@ impl GameDownloadAgent {
         } else {
             let records = self.dropdata.get_installed_files();
             tokio::task::spawn_blocking(move || {
-                compute_plan(&records, &list, &hashes, &mut InstallDisk { base_path })
+                compute_plan(
+                    &records,
+                    &list,
+                    &hashes,
+                    &mut InstallDisk { base_path },
+                    reinstall,
+                )
             })
             .await
         };
@@ -730,10 +743,14 @@ impl GameDownloadAgent {
         let game_name = get_cached_object::<Game>(&format!("game/{game_id}"))
             .map(|g| g.m_name)
             .unwrap_or_else(|_| game_id.clone());
+        let details =
+            FileDetails::for_paths(&self.dropdata.base_path, conflicts.iter().map(|c| &c.path));
         let pending = PendingConflicts {
             meta: self.metadata.clone(),
             game_name,
+            reinstall: self.reinstall,
             conflicts: conflicts.to_vec(),
+            details,
         };
         info!(
             "{game_id}: {} file(s) the player changed would be changed or removed, waiting for their choice",

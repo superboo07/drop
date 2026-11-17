@@ -8,7 +8,7 @@
 //! never installed are never touched.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
@@ -169,6 +169,46 @@ pub fn compute_plan(
 
     plan.delete.sort();
     plan.untrack.sort();
+    plan.conflicts.sort_by(|a, b| a.path.cmp(&b.path));
+    plan
+}
+
+/// The plan for an update over an install with no record of what Drop
+/// installed. `changed` is the server's list of files the new version changes
+/// (with their new hash, when known); everything else in `file_list` is left
+/// as it is. A changed file is only written where nothing is there yet;
+/// one already matching the new version is just recorded; anything else on
+/// disk may be the player's, so they're asked before it's replaced.
+pub fn compute_untracked_plan(
+    changed: BTreeMap<String, Option<String>>,
+    file_list: &HashMap<String, String>,
+    disk: &mut dyn Disk,
+) -> FilePlan {
+    let mut plan = FilePlan::default();
+
+    for (path, target) in changed {
+        match disk.hash(&path, None) {
+            DiskState::Missing => {
+                plan.write.insert(path, target);
+            }
+            DiskState::Present(hash) if target.as_ref() == Some(&hash) => {
+                plan.unchanged.insert(path, Some(hash));
+            }
+            _ => plan.conflicts.push(FileConflict {
+                path,
+                kind: ConflictKind::Changed,
+                target_hash: target,
+            }),
+        }
+    }
+
+    let asked: HashSet<&String> = plan.conflicts.iter().map(|c| &c.path).collect();
+    for path in file_list.keys() {
+        if !plan.write.contains_key(path) && !plan.unchanged.contains_key(path) && !asked.contains(path) {
+            plan.unchanged.insert(path.clone(), None);
+        }
+    }
+
     plan.conflicts.sort_by(|a, b| a.path.cmp(&b.path));
     plan
 }

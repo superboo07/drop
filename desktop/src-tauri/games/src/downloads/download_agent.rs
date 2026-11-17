@@ -21,7 +21,7 @@ use remote::error::RemoteAccessError;
 use remote::requests::generate_url;
 use remote::utils::DROP_CLIENT_ASYNC;
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Debug;
 use std::fs::{create_dir_all, remove_file};
 use std::io;
@@ -40,7 +40,7 @@ use super::download_logic::download_game_chunk;
 use super::drop_data::{DropData, InstalledFileRecord, hash_file};
 use super::file_plan::{
     ConflictChoice, FileConflict, FilePlan, InstallDisk, PendingConflicts, clear_pending,
-    compute_plan, file_metadata, register_pending, take_answer,
+    compute_plan, compute_untracked_plan, file_metadata, register_pending, take_answer,
 };
 
 static RETRY_COUNT: usize = 3;
@@ -663,8 +663,10 @@ impl GameDownloadAgent {
     }
 
     /// An update over an install made before Drop recorded which files it
-    /// installed. There's nothing to tell the player's edits apart from
-    /// Drop's by, so it falls back to the server's list of changed files.
+    /// installed. With no record to tell the player's edits apart from
+    /// Drop's, only the files the server says changed are looked at, and each
+    /// is checked against the new version before it's written (see
+    /// `compute_untracked_plan`).
     fn is_untracked_update(&self) -> bool {
         self.dropdata.previously_installed_version.is_some()
             && lock!(self.dropdata.installed_files).is_empty()
@@ -677,32 +679,32 @@ impl GameDownloadAgent {
         file_list: &HashMap<String, String>,
         file_hashes: &HashMap<String, String>,
     ) -> Result<Option<FilePlan>, ApplicationDownloadError> {
-        if self.is_untracked_update() {
-            let mut plan = FilePlan::default();
+        let base_path = self.dropdata.base_path.clone();
+        let (list, hashes) = (file_list.clone(), file_hashes.clone());
+
+        let planned = if self.is_untracked_update() {
+            // The server's list of what changed since the previous version.
+            let mut changed = BTreeMap::new();
             for (version_id, chunks, _) in manifests_chunks {
                 for f in chunks.values().flat_map(|c| c.files.iter()) {
                     if file_list.get(&f.filename) == Some(version_id) {
-                        plan.write
-                            .insert(f.filename.clone(), file_hashes.get(&f.filename).cloned());
+                        changed.insert(f.filename.clone(), file_hashes.get(&f.filename).cloned());
                     }
                 }
             }
-            for path in file_list.keys() {
-                if !plan.write.contains_key(path) {
-                    plan.unchanged.insert(path.clone(), None);
-                }
-            }
-            return Ok(Some(plan));
-        }
-
-        let records = self.dropdata.get_installed_files();
-        let base_path = self.dropdata.base_path.clone();
-        let (list, hashes) = (file_list.clone(), file_hashes.clone());
-        let mut plan = tokio::task::spawn_blocking(move || {
-            compute_plan(&records, &list, &hashes, &mut InstallDisk { base_path })
-        })
-        .await
-        .map_err(|e| ApplicationDownloadError::IoError(Arc::new(io::Error::other(e))))?;
+            tokio::task::spawn_blocking(move || {
+                compute_untracked_plan(changed, &list, &mut InstallDisk { base_path })
+            })
+            .await
+        } else {
+            let records = self.dropdata.get_installed_files();
+            tokio::task::spawn_blocking(move || {
+                compute_plan(&records, &list, &hashes, &mut InstallDisk { base_path })
+            })
+            .await
+        };
+        let mut plan = planned
+            .map_err(|e| ApplicationDownloadError::IoError(Arc::new(io::Error::other(e))))?;
 
         if plan.conflicts.is_empty() {
             return Ok(Some(plan));

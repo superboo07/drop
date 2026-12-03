@@ -11,6 +11,7 @@
 # host's along only makes the context gigabytes larger (cargo targets alone
 # are several GB) and risks stale copies landing in the image.
 **/node_modules
+/.pnpm-store
 **/target
 /target-container
 **/.output

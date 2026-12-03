@@ -11,20 +11,18 @@
 FROM node:lts-bookworm-slim AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
-RUN corepack enable
 WORKDIR /app
 
-## so corepack knows pnpm's version. Only package.json: anything more and
-## every source edit would invalidate this stage and all the ones built on it,
-## runtime image included.
+## Exactly the pnpm version in package.json's packageManager field, from npm:
+## Node 25+ no longer ships corepack, which used to provide it. Only
+## package.json: anything more and every source edit would invalidate this
+## stage and all the ones built on it, runtime image included. Since pnpm 11
+## the package fetches pnpm's native binary for this platform at install, so
+## run it once to be sure nothing is left to download later.
 COPY package.json ./
-## prevent prompt to download
-ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-## setup for offline. Since pnpm 11, corepack's pnpm is a wrapper that
-## downloads pnpm's native binary on first run, so run it once here too.
-RUN corepack pack && pnpm --version
-## don't call out to network anymore
-ENV COREPACK_ENABLE_NETWORK=0
+RUN PNPM_VERSION="$(node -p "require('./package.json').packageManager.split('@')[1].split('+')[0]")" \
+    && npm install -g "pnpm@$PNPM_VERSION" \
+    && pnpm --version
 
 ### INSTALL DEPS ONCE
 ## Just the lockfile and workspace manifests, so this only reruns when
@@ -155,7 +153,7 @@ ENV NUXT_TELEMETRY_DISABLED=1
 ##  - p7zip-full: provides the 7z CLI
 ##  - nginx: front-end proxy
 ##  - openssl + ca-certificates: required by Prisma's query engine on Debian
-## pnpm itself is provided by corepack (enabled in the base stage)
+## pnpm itself comes from the base stage (installed there with npm)
 ## upgrade picks up Debian security fixes newer than the base image. Debian
 ## publishes those against an unchanged Dockerfile, so this layer is tied to
 ## AUDIT_DATE like the audit stages are: without it the whole step stays
@@ -172,12 +170,12 @@ RUN echo "security refresh for ${AUDIT_DATE:-unset}" \
     openssl \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-## The node image's npm is never used here (pnpm comes from corepack) and
-## carries its own vulnerable copies of tar, undici etc.
+## The node image's npm isn't needed past the base stage, which used it to
+## install pnpm, and carries its own vulnerable copies of tar, undici etc.
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 ## The Prisma CLI for migrations, from a manifest rather than a bare global
 ## install so its overrides can patch the dependencies prisma pins. --dir
-## keeps the cwd at /app, where corepack reads the pnpm version.
+## keeps the cwd at /app, where pnpm reads the packageManager version.
 COPY server/build/prisma-cli/package.json server/build/prisma-cli/pnpm-workspace.yaml /opt/prisma-cli/
 RUN pnpm install --dir /opt/prisma-cli
 ENV PATH="/opt/prisma-cli/node_modules/.bin:$PATH"

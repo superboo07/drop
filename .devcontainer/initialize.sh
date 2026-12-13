@@ -19,9 +19,25 @@
 #    build context (Docker's buildx bake refuses it outright), and a plain build
 #    of this directory is the same on every engine. Layer caching keeps it
 #    quick when nothing changed; "Rebuild Container" runs it again.
-#    CLAUDE_CODE_VERSION (stable, latest, or a version), NODE_VERSION (lts or a
-#    version) and GO_VERSION in the host environment are passed through to the
-#    Dockerfile's ARGs; add --no-cache by hand to re-fetch a moving channel.
+#    NODE_VERSION (lts or a version) and GO_VERSION in the host environment
+#    are passed through to the Dockerfile's ARGs.
+#    CLAUDE_CODE_VERSION (stable, latest -- the default -- or a version) picks
+#    Claude Code. **A channel is resolved to its current version number here**,
+#    and that number is the build arg: with the channel name as the arg the
+#    layer's cache key never changed, so the image kept whichever release was
+#    current at the first build, forever. A new release now rebuilds that layer
+#    (and only the ones after it) on the next start; offline, the channel name
+#    is passed and the cached layer is kept. A running container still needs
+#    `claude.sh --recreate` to get it.
+#
+# 5. The host's global git identity -- user.name and user.email, those two
+#    values only -- is written to .devcontainer/git-identity.env (gitignored by
+#    `*.env`) for apply-git-identity.sh to put into the container's own git
+#    config, so nobody types it in again. **Nothing else is read from the host's
+#    git config** (no signing key, no credential helper, no includes), and the
+#    file is a copy of two strings, not a mount.
+#
+# 6. The host's local CA trust anchors go into the image (see below).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -65,8 +81,9 @@ MSG
         ;;
 esac
 
-# 4. The tooling runs `up --no-recreate`, so an existing container keeps the
-#    bind sources it was created with. Some of those are per-session: the
+# 4. An existing container keeps the bind sources it was created with
+#    (lib_devcontainer.sh starts a stopped one itself, so podman-compose does
+#    not recreate it on a changed config hash). Some of those are per-session: the
 #    compositor may name its socket wayland-0 one login and wayland-1 the next,
 #    and .env's library may move. A stopped container binding a host path that
 #    is gone can never start again ("failed to fulfil mount request: open
@@ -85,11 +102,59 @@ for id in $(podman ps -aq --filter "label=devcontainer.local_folder=$PWD" \
     done < <(podman inspect --format '{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}}{{"\n"}}{{end}}{{end}}' "$id")
 done
 
+# Host identity -> workspace file. Rewritten on every start so it follows the
+# host; removed when the host has none, so a stale one never lingers.
+identity=.devcontainer/git-identity.env
+rm -f "$identity"
+if command -v git >/dev/null 2>&1; then
+    for key in user.name user.email; do
+        value=$(git config --global --get "$key" 2>/dev/null || true)
+        if [ -n "$value" ]; then
+            git config -f "$identity" "$key" "$value"
+        fi
+    done
+fi
+
 build_args=()
-for arg in CLAUDE_CODE_VERSION NODE_VERSION GO_VERSION; do
+for arg in NODE_VERSION GO_VERSION; do
     if [ -n "${!arg:-}" ]; then
         build_args+=(--build-arg "$arg=${!arg}")
     fi
 done
+
+claude_version=${CLAUDE_CODE_VERSION:-latest}
+case $claude_version in
+    stable|latest)
+        resolved=$(curl -fsSL --max-time 10 "https://downloads.claude.ai/claude-code-releases/$claude_version" 2>/dev/null || true)
+        if [[ $resolved =~ ^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$ ]]; then
+            claude_version=$resolved
+        else
+            echo "warning: could not look up Claude Code's '$claude_version' release; keeping the image's cached one." >&2
+        fi
+        ;;
+esac
+build_args+=(--build-arg "CLAUDE_CODE_VERSION=$claude_version")
+
+# **The host's own CA trust anchors -- public certificates, not credentials** --
+# go into the image, so a server signed by a private CA (the self-hosted Forgejo
+# origin, a LAN registry) is trusted in here as it is on the host. Without them
+# git fails with "server verification failed: certificate signer not trusted".
+# Only the directories where an admin adds a CA are read (Debian/Ubuntu, Arch,
+# Fedora), never the distro's own bundle, and only PEM certificates; each is
+# copied as <name>.crt, the one extension update-ca-certificates takes. A named
+# build context, so nothing is written into the workspace; empty when the host
+# has no local CA, which changes nothing in the image.
+host_ca=$(mktemp -d)
+trap 'rm -rf "$host_ca"' EXIT
+for dir in /usr/local/share/ca-certificates /etc/ca-certificates/trust-source/anchors /etc/pki/ca-trust/source/anchors; do
+    [ -d "$dir" ] || continue
+    while IFS= read -r -d '' cert; do
+        grep -q -- '-----BEGIN CERTIFICATE-----' "$cert" 2>/dev/null || continue
+        name=$(basename -- "$cert")
+        name=$(printf '%s' "${name%.*}" | tr -c 'A-Za-z0-9._-' '_')
+        cp -- "$cert" "$host_ca/$name.crt"
+    done < <(find -L "$dir" -type f -print0 2>/dev/null)
+done
+build_args+=(--build-context "hostca=$host_ca")
 
 podman build "${build_args[@]}" -t localhost/drop-devcontainer:latest .devcontainer

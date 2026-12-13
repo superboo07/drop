@@ -16,6 +16,10 @@ git config --global --get-all safe.directory | grep -qxF "$PWD" \
 # container's own setting (enable-plugins.sh says how).
 bash .devcontainer/enable-plugins.sh
 
+# The host's git user.name / user.email (nothing else), if initialize.sh found
+# them. Only fills in what is not set yet.
+bash .devcontainer/apply-git-identity.sh
+
 # The game library. The server's default LIBRARY is ./.data/library relative to
 # server/ (server/server/internal/config/sys-conf.ts), where `pnpm dev` runs.
 # The library is mounted at its own path (docker-compose.yml), so link it there

@@ -59,16 +59,18 @@ if [ ! -x desktop/vendor/out/nested-session/bin/openbox ]; then
 MSG
 fi
 
-# The identity git commits with. Nothing is copied from the host: ~/.gitconfig
-# and ~/.ssh are volumes this container owns (see docker-compose.yml), so the
-# first container asks once and every rebuild after it stays quiet.
-if ! git config --global --get user.email >/dev/null 2>&1; then
+# The identity git commits with. apply-git-identity.sh copies user.name and
+# user.email (only those) from the host's global git config; ~/.gitconfig and
+# ~/.ssh themselves are volumes this container owns (see docker-compose.yml).
+# This notice therefore only appears when the host has no identity either.
+if ! git config --global --get user.email >/dev/null 2>&1 || ! git config --global --get user.name >/dev/null 2>&1; then
     todo=1
     cat <<'MSG'
 
   ------------------------------------------------------------------
-  git has no identity in this container yet. It is not taken from your
-  host config on purpose -- set it once and the volume keeps it:
+  git has no identity in this container yet, and your host's global git
+  config has none to take it from (set it there and it is picked up on
+  the next start). Or set it here once and the volume keeps it:
 
       git config --global user.name  "you"
       git config --global user.email "you@example.com"
@@ -127,6 +129,8 @@ Nested-session tests, where nothing reaches your screen (desktop/CLAUDE.md):
   WAYLAND_DISPLAY=headless cargo test --manifest-path desktop/src-tauri/Cargo.toml -p nested_session
   kill $W
 Cargo builds land in target-container/, not each crate's target/.
+From a host terminal: .devcontainer/bash.sh (a shell) or claude.sh; add
+--recreate after a Dockerfile change -- a running container keeps the old image.
 This list again: bash .devcontainer/welcome.sh
 MSG
 fi

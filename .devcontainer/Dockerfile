@@ -217,8 +217,10 @@ RUN mkdir -p /run/user/0 && chmod 700 /run/user/0
 
 # Claude Code, from Anthropic's release channel (the npm install is deprecated
 # and the binary is self-contained). `stable`/`latest` are moving channels;
-# anything else is a pinned version. The checksum comes from the release
-# manifest, so a truncated or substituted download fails the build.
+# anything else is a pinned version. initialize.sh resolves a channel to its
+# version number before building, so a new release busts this layer's cache
+# (with the channel name as the arg it never would). The checksum comes from
+# the release manifest, so a truncated or substituted download fails the build.
 ARG CLAUDE_CODE_VERSION=latest
 RUN set -eu; \
 	base=https://downloads.claude.ai/claude-code-releases; \
@@ -260,6 +262,13 @@ RUN install -d -m 0700 /root/.ssh \
 # image), so it needs no setup and a user's own global helper still adds to it.
 # Plain text, mode 0600, never leaves the volume; no keyring (no session D-Bus).
 RUN git config --system credential.helper 'store --file /root/.config/git/credentials'
+
+# The host's local CA trust anchors, collected by initialize.sh (which says
+# why) -- public certificates only, never a key. Late in the file so a new CA
+# rebuilds only what follows. Everything that reads the system bundle (git,
+# curl, podman pulls) then trusts the same private servers the host does.
+COPY --from=hostca . /usr/local/share/ca-certificates/host/
+RUN update-ca-certificates
 
 RUN install -d /commandhistory && install -m 0600 /dev/null /commandhistory/.bash_history
 ENV HISTFILE=/commandhistory/.bash_history

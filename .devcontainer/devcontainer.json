@@ -21,10 +21,11 @@
   "containerUser": "root",
 
   "containerEnv": {
-    // Where docker-compose.yml put the host's Wayland socket. The name is
-    // fixed because the bind renames whatever the host calls its socket.
+    // Where docker-compose.yml put the host's Wayland socket. It keeps the
+    // host's name, so WAYLAND_DISPLAY is the host's too (same variable as the
+    // bind; a fixed name here would drift from it).
     "XDG_RUNTIME_DIR": "/run/user/0",
-    "WAYLAND_DISPLAY": "wayland-0",
+    "WAYLAND_DISPLAY": "${localEnv:WAYLAND_DISPLAY:wayland-0}",
 
     // DROP_LIBRARY_DIR is NOT here. It comes from .env, which compose reads,
     // so docker-compose.yml sets it in its `environment:` block.
@@ -46,8 +47,10 @@
     // names a signing key at a host path that does not exist in here and every
     // commit then dies with "Couldn't load public key".
     //
-    // Your identity and your key are yours to put in, once, from inside the
-    // container. They persist across rebuilds because the volume does.
+    // Your identity (user.name/user.email only) is copied from the host's
+    // global git config by initialize.sh + apply-git-identity.sh; your signing
+    // key is yours to put in, once, from inside the container. Both persist
+    // across rebuilds because the volume does.
     "GIT_CONFIG_GLOBAL": "/root/.config/git/config",
 
     // Keep all Claude Code state (credentials, .claude.json, projects/) in the

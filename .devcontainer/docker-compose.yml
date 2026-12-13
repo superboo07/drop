@@ -7,7 +7,7 @@
 # links it beside this file before any of this runs. See .env.example.
 #
 # An unset variable falls back to a path that exists and holds nothing, so the
-# container still comes up and post-create reports the missing library
+# container still comes up and welcome.sh reports the missing library
 # explicitly.
 #
 # Every named volume has an explicit `name:` (bottom of the file): the compose
@@ -33,6 +33,16 @@ services:
       db:
         condition: service_healthy
 
+    # Name lookups beyond this compose network go to pasta's DNS forwarder,
+    # which answers with the host's own resolver (so LAN and tailnet names --
+    # the Forgejo origin -- work as on the host). Without it, aardvark-dns
+    # forwards to the host's resolv.conf -- on a systemd-resolved host that is
+    # 127.0.0.53, unreachable from Podman's rootless network namespace -- and
+    # every external lookup (apt, pnpm, cargo, podman pulls) times out. `db`
+    # still resolves through aardvark; this only sets its upstream.
+    dns:
+      - 169.254.1.1
+
     # Root in here, which rootless Podman maps to your own host user: files
     # written into the bind-mounted tree stay owned by you.
 
@@ -57,12 +67,14 @@ services:
       - ${DROP_LIBRARY_DIR:-/var/empty}:${DROP_LIBRARY_DIR:-/var/empty}:${DROP_MOUNT_MODE:-ro}
 
       # The host's Wayland socket, so `pnpm tauri dev` and the nested session's
-      # rootful Xwayland can open a window on your desktop. Renamed to a fixed
-      # name; containerEnv points WAYLAND_DISPLAY at it. Deliberately no X11
+      # rootful Xwayland can open a window on your desktop. It keeps the host's
+      # own name (wayland-0, wayland-1, ...), and devcontainer.json's
+      # WAYLAND_DISPLAY follows the same variable: a fixed name on one side
+      # drifts from the other and no window appears. Deliberately no X11
       # socket and no Xauthority cookie: GTK and the nested session both speak
       # Wayland, and the tests use a headless Weston instead (post-create.sh).
       # Also deliberately no session D-Bus: it reaches the host's keyring.
-      - ${XDG_RUNTIME_DIR:-/run/user/1000}/${WAYLAND_DISPLAY:-wayland-0}:/run/user/0/wayland-0
+      - ${XDG_RUNTIME_DIR:-/run/user/1000}/${WAYLAND_DISPLAY:-wayland-0}:/run/user/0/${WAYLAND_DISPLAY:-wayland-0}
 
       # **Gamepads.** The client's frontend navigates by gamepad (the Deck's
       # game mode: main/composables/use-spatial-gamepad-nav.ts) through the Web
@@ -114,8 +126,10 @@ services:
       # no Claude login: each of those is a volume the container owns and you
       # fill in once, from inside. A key generated or pasted in here stays here
       # and survives a rebuild, and a host key is never exposed to anything
-      # running in the container. The one exception is your skills directory,
-      # below, which is read-only and holds no secret.
+      # running in the container. The exceptions are your skills and installed
+      # plugins, below, which are read-only and hold no secret. (Your git
+      # user.name/user.email are copied as two strings by initialize.sh, not
+      # mounted.)
       #
       # git's global config is a volume too, and containerEnv points
       # GIT_CONFIG_GLOBAL into it -- which is also what makes the copy of the

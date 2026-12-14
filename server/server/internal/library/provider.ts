@@ -48,6 +48,14 @@ export abstract class LibraryProvider<CFG> {
     log: (v: string) => void,
   ): Promise<string>;
 
+  /**
+   * @param game folder name of the game
+   * @param version folder name of the version
+   * @returns when anything in the version last changed on disk: a file
+   * written, added, removed, renamed or chmodded, or a folder moved in
+   */
+  abstract versionChanged(game: string, version: string): Promise<Date>;
+
   abstract peekFile(
     game: string,
     version: string,

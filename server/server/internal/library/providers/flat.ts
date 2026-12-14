@@ -88,6 +88,12 @@ export class FlatFilesystemProvider implements LibraryProvider<
     return manifest;
   }
 
+  async versionChanged(game: string, _version: string) {
+    const versionDir = path.join(this.config.baseDir, game);
+    if (!fs.existsSync(versionDir)) throw new VersionNotFoundError();
+    return new Date(await dropletInterface.versionChanged(versionDir));
+  }
+
   async peekFile(game: string, _version: string, filename: string) {
     const filepath = path.join(this.config.baseDir, game);
     if (!fs.existsSync(filepath)) return undefined;

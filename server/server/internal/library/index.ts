@@ -615,9 +615,11 @@ class LibraryManager {
           let versionPath: string | null = null;
           let manifest;
           let fileList;
+          let filesScannedAt: Date | null = null;
 
           if (version.type === "local") {
             versionPath = version.identifier;
+            filesScannedAt = new Date();
             // First, create the manifest via droplet.
             // This takes up 90% of our progress, so we wrap it in a *0.9
 
@@ -669,6 +671,7 @@ class LibraryManager {
               versionPath,
               dropletManifest: manifest,
               fileList,
+              filesScannedAt,
               versionIndex: currentIndex,
               delta: metadata.delta,
               baseVersion: metadata.delta
@@ -731,9 +734,10 @@ class LibraryManager {
    * chain built on top of the old one).
    *
    * Update-mode versions only make sense against the files they're applied
-   * on top of, so this resyncs the version's whole update family with it:
-   * its base chain down to the full version, and every update built on that
-   * full version.
+   * on top of, so this also checks the version's whole update family: its
+   * base chain down to the full version, and every update built on that
+   * full version. Those are rescanned only if their files changed on disk
+   * since they were last scanned; this version always is.
    */
   async resyncLocalVersion(
     gameId: string,
@@ -782,6 +786,7 @@ class LibraryManager {
             { progress, logger },
             0,
             95,
+            versionId,
           );
 
           notificationSystem.systemPush({
@@ -804,8 +809,8 @@ class LibraryManager {
    * Commits a staged depot upload (UnimportedGameVersion) onto an existing
    * "depot" (chunk-uploaded) version's files, replacing its manifest/fileList
    * in place rather than minting a new versionId. The local versions in its
-   * update family are resynced from disk along with it, same as
-   * resyncLocalVersion.
+   * update family whose files changed on disk are resynced along with it,
+   * same as resyncLocalVersion.
    */
   async commitDepotReplacement(
     gameId: string,
@@ -911,6 +916,11 @@ class LibraryManager {
    * Rescans each local version in `versions` from disk, in order, spreading
    * progress over [from, to]. Depot-imported versions have nothing on disk
    * to rescan and their stored files haven't changed, so they're skipped.
+   *
+   * A version's manifest and file list come from its own folder alone, so
+   * one whose files haven't changed since it was last scanned would come
+   * out of a rescan exactly as it is, and is skipped too - except `force`,
+   * the version the admin asked to resync, which is always rescanned.
    */
   private async rescanLocalVersions(
     gameId: string,
@@ -920,6 +930,7 @@ class LibraryManager {
     { progress, logger }: Pick<TaskRunContext, "progress" | "logger">,
     from: number,
     to: number,
+    force?: string,
   ) {
     const local = versions.filter((v) => v.versionPath !== null);
     for (const version of versions) {
@@ -933,12 +944,49 @@ class LibraryManager {
     for (const [i, version] of local.entries()) {
       const versionPath = version.versionPath!;
       const start = from + step * i;
-      logger.info(`Rescanning ${versionPath}...`);
 
       const previous = await prisma.gameVersion.findUniqueOrThrow({
         where: { versionId: version.versionId },
-        select: { fileList: true, negativeFileList: true },
+        select: {
+          fileList: true,
+          negativeFileList: true,
+          filesScannedAt: true,
+        },
       });
+
+      if (version.versionId !== force) {
+        if (!previous.filesScannedAt) {
+          logger.info(
+            `${versionPath} has no record of when it was last scanned, so it's rescanned to be sure.`,
+          );
+        } else {
+          try {
+            const changed = await library.versionChanged(
+              libraryPath,
+              versionPath,
+            );
+            if (changed < previous.filesScannedAt) {
+              logger.info(
+                `Skipping ${versionPath}: nothing in it changed on disk since it was last scanned.`,
+              );
+              progress(start + step);
+              continue;
+            }
+            logger.info(
+              `${versionPath} changed on disk since it was last scanned.`,
+            );
+          } catch (e) {
+            logger.warn(
+              `Couldn't tell whether ${versionPath} changed on disk, so it's rescanned to be sure: ${e}`,
+            );
+          }
+        }
+      }
+
+      logger.info(`Rescanning ${versionPath}...`);
+      // Taken before reading anything, so a file changed while the scan runs
+      // counts as changed after it next time.
+      const filesScannedAt = new Date();
 
       const manifest = await library.generateDropletManifest(
         libraryPath,
@@ -966,7 +1014,12 @@ class LibraryManager {
 
       const updated = await prisma.gameVersion.updateMany({
         where: { versionId: version.versionId },
-        data: { dropletManifest: manifest, fileList, negativeFileList },
+        data: {
+          dropletManifest: manifest,
+          fileList,
+          negativeFileList,
+          filesScannedAt,
+        },
       });
       if (updated.count === 0)
         throw `Version ${version.versionId} disappeared during resync.`;

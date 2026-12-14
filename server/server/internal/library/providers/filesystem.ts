@@ -52,7 +52,9 @@ export class FilesystemProvider implements LibraryProvider<
       // usual reason for one. Only the files *inside* a version are taken as
       // they are and never followed; the directories we were asked to list
       // aren't content. listVersions agrees, via droplet's hasBackend.
-      return fs.statSync(fullDir, { throwIfNoEntry: false })?.isDirectory() ?? false;
+      return (
+        fs.statSync(fullDir, { throwIfNoEntry: false })?.isDirectory() ?? false
+      );
     });
     return folderDirs;
   }
@@ -98,6 +100,12 @@ export class FilesystemProvider implements LibraryProvider<
       log,
     );
     return manifest;
+  }
+
+  async versionChanged(game: string, version: string) {
+    const versionDir = path.join(this.config.baseDir, game, version);
+    if (!fs.existsSync(versionDir)) throw new VersionNotFoundError();
+    return new Date(await dropletInterface.versionChanged(versionDir));
   }
 
   async peekFile(game: string, version: string, filename: string) {

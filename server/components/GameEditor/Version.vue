@@ -556,7 +556,8 @@ function showResyncError(e: unknown) {
 
 // Mirrors fetchUpdateFamily on the server: the full version at the root of
 // this version's update chain plus every update built on it. Resyncing or
-// replacing any of them resyncs the local ones among the rest too.
+// replacing any of them also resyncs the local ones among the rest whose
+// files changed on disk.
 function relatedVersionNames(version: VersionType) {
   const byId = new Map(game.value.versions.map((v) => [v.versionId, v]));
   let root = version;

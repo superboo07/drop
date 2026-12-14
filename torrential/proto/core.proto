@@ -12,6 +12,7 @@ enum TorrentialBoundType {
   HAS_BACKEND_QUERY = 6;
   LIST_FILES_QUERY = 7;
   PEEK_FILE_QUERY = 8;
+  VERSION_CHANGED_QUERY = 9;
 }
 
 message TorrentialBound {
@@ -36,6 +37,7 @@ enum DropBoundType {
   HAS_BACKEND_COMPLETE = 8;
   LIST_FILES_COMPLETE = 9;
   PEEK_FILE_COMPLETE = 10;
+  VERSION_CHANGED_COMPLETE = 11;
 }
 
 message DropBound {

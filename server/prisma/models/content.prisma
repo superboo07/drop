@@ -150,6 +150,13 @@ model GameVersion {
   fileList         String[] // List of all files, for delta updates
   negativeFileList String[] // List of files to remove, for delta updates
 
+  // When dropletManifest/fileList were last generated from the files on
+  // disk, taken as the scan started. A resync compares it against when the
+  // version's files last changed to skip versions whose files haven't.
+  // Null for depot versions and for local ones last scanned before this
+  // was recorded, which always get rescanned.
+  filesScannedAt DateTime?
+
   versionIndex Int
   delta        Boolean @default(false)
 

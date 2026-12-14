@@ -16,7 +16,7 @@ use waitmap::WaitMap;
 
 use crate::{
     droplet::{
-        backend::{has_backend_rpc, list_files_rpc, peek_file_rpc},
+        backend::{has_backend_rpc, list_files_rpc, peek_file_rpc, version_changed_rpc},
         call_rpc,
         cert::{generate_client_cert_rpc, generate_root_ca_rpc},
         manifest::generate_manifest_rpc,
@@ -77,6 +77,9 @@ impl DropServer {
             }
             TorrentialBoundType::PEEK_FILE_QUERY => {
                 spawn_rpc!(myself, message, peek_file_rpc);
+            }
+            TorrentialBoundType::VERSION_CHANGED_QUERY => {
+                spawn_rpc!(myself, message, version_changed_rpc);
             }
             _ => {
                 myself.waitmap.insert(message.message_id.clone(), message);

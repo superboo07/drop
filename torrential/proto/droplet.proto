@@ -59,3 +59,15 @@ message PeekFileQuery {
 message PeekFileResponse {
   uint64 size = 1;
 }
+
+// When anything in a version last changed on disk: the newest inode change
+// time (ctime) of the version's folder and everything under it, or of the
+// archive file for an archive version, in milliseconds since the epoch.
+// Unlike a modification time, nothing can set a ctime back, so extracting
+// or copying files with their old timestamps kept still counts as a change.
+message VersionChangedQuery {
+  string path = 1;
+}
+message VersionChangedResponse {
+  uint64 changed_ms = 1;
+}

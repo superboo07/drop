@@ -16,6 +16,8 @@ import {
   RootCertQuerySchema,
   RootCertResponseSchema,
   RpcErrorSchema,
+  VersionChangedQuerySchema,
+  VersionChangedResponseSchema,
 } from "../../proto/torrential/proto/droplet_pb";
 import type { QueryProcessor } from ".";
 import TORRENTIAL_SERVICE from ".";
@@ -56,12 +58,17 @@ type PeekFileCallback = BaseCallbacks<number> & {
   type: "peek_file";
 };
 
+type VersionChangedCallback = BaseCallbacks<number> & {
+  type: "version_changed";
+};
+
 type DropletFunctionCallbacks =
   | ManifestGenerationCallbacks
   | CaGenerationCallback
   | HasBackendCallback
   | ListFilesCallback
-  | PeekFileCallback;
+  | PeekFileCallback
+  | VersionChangedCallback;
 
 class DropletInterfaceManager {
   private callbacks: Map<string, DropletFunctionCallbacks> = new Map();
@@ -170,6 +177,19 @@ class DropletInterfaceManager {
       },
     });
 
+    const versionChangedProcessor = this.defineDropletCallbackProcessor({
+      queryType: DropBoundType.VERSION_CHANGED_COMPLETE,
+      callbackType: "version_changed",
+      run: async (message, callbacks) => {
+        const messageData = fromBinary(
+          VersionChangedResponseSchema,
+          message.data,
+        );
+        callbacks.resolve(Number(messageData.changedMs));
+        this.callbacks.delete(message.messageId);
+      },
+    });
+
     // All query processors go into the array to get added
     this.queryProcessors = [
       errorProcessor,
@@ -181,6 +201,7 @@ class DropletInterfaceManager {
       hasBackendProcessor,
       listFilesProcessor,
       peekFileProcessor,
+      versionChangedProcessor,
     ];
 
     for (const processor of this.queryProcessors) {
@@ -354,6 +375,19 @@ class DropletInterfaceManager {
       PeekFileQuerySchema,
       TorrentialBoundType.PEEK_FILE_QUERY,
       "peek_file",
+    );
+  }
+
+  /**
+   * When anything in the version at `path` last changed on disk, in
+   * milliseconds since the epoch - see VersionChangedQuery.
+   */
+  async versionChanged(path: string) {
+    return await this.createDropletFunction(
+      create(VersionChangedQuerySchema, { path }),
+      VersionChangedQuerySchema,
+      TorrentialBoundType.VERSION_CHANGED_QUERY,
+      "version_changed",
     );
   }
 }

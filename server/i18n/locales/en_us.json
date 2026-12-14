@@ -759,13 +759,13 @@
           "action": "Replace files",
           "noneAvailable": "No staged uploads available",
           "picker": "Staged upload to apply",
-          "related": "This version is part of an update chain, so these versions will be resynced from disk after the files are replaced: {0}",
+          "related": "This version is part of an update chain, so these versions will be checked after the files are replaced, and any whose files changed on disk will be resynced: {0}",
           "title": "Replace version files"
         },
         "resync": {
           "action": "Resync files",
           "confirmDesc": "This will rescan {0}'s files on disk and update its manifest to match. Already-downloaded clients won't be affected unless they redownload.",
-          "confirmDescRelated": "This will rescan {0}'s files on disk and update its manifest to match. It's part of an update chain, so these versions will be resynced with it: {1}. Already-downloaded clients won't be affected unless they redownload.",
+          "confirmDescRelated": "This will rescan {0}'s files on disk and update its manifest to match. It's part of an update chain, so these versions will be checked too, and any whose files changed on disk will be resynced with it: {1}. Already-downloaded clients won't be affected unless they redownload.",
           "confirmTitle": "Resync version files?"
         },
         "runsFrom": "Runs from",

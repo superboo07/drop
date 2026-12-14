@@ -230,10 +230,6 @@ pub mod data {
             pub force_offline: bool,
             #[serde(default)]
             pub quit_on_close: bool,
-            #[serde(default)]
-            pub windowed_launch_picker: bool,
-            #[serde(default)]
-            pub start_fullscreen: bool,
             // Fraction of the default 16px root font-size (1.0 = 100%, matching
             // every rem-based Tailwind utility app-wide - see main.scss). A
             // user-controlled slider instead of trying to auto-detect a "correct"
@@ -382,8 +378,6 @@ pub mod data {
                     max_download_threads: 4,
                     force_offline: false,
                     quit_on_close: false,
-                    windowed_launch_picker: false,
-                    start_fullscreen: false,
                     ui_scale: default_ui_scale(),
                     luna_translator_path: None,
                     luna_bridge_path: None,

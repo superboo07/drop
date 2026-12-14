@@ -384,7 +384,11 @@ pub fn run() {
                 let width = 1536.0;
                 let height = 864.0;
 
-                let start_fullscreen = borrow_db_checked().settings.start_fullscreen;
+                // Under gamescope (e.g. a Steam Deck's game mode) there's no
+                // desktop to size a window against: it shows one surface at
+                // a time, so fill the screen there and open a normal-sized
+                // window everywhere else.
+                let start_fullscreen = settings::is_gamescope();
 
                 let mut main_window_builder = WindowBuilder::new(&handle, "main")
                     .title("Drop Desktop App")
@@ -700,10 +704,10 @@ fn open_launch_picker_window(handle: &AppHandle, game_id: &str) {
         return;
     }
 
-    let (windowed, ui_scale) = {
-        let db = borrow_db_checked();
-        (db.settings.windowed_launch_picker, db.settings.ui_scale)
-    };
+    // Fullscreen under gamescope, like the main window; a small centred
+    // window on a regular desktop.
+    let windowed = !settings::is_gamescope();
+    let ui_scale = borrow_db_checked().settings.ui_scale;
 
     // Mirrors the dampened scale applied in app.vue's applyUiScale (only half
     // of any increase above 100% carries over to the picker's own content) -

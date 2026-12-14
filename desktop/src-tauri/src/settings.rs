@@ -105,8 +105,11 @@ pub fn fetch_system_data() -> SystemData {
 
 // gamescope sets this to point at its own compositor's Wayland socket
 // (distinct from any outer WAYLAND_DISPLAY it's nested inside), so its
-// presence is a reliable signal that we're running under it - used by the
-// frontend's UI scaling (use-ui-scale.ts) to decide whether a fullscreen
+// presence is a reliable signal that we're running under it. It decides
+// whether Drop's windows (the main window and the launch picker) open
+// fullscreen - gamescope shows one surface at a time, so a desktop-sized
+// window there would just sit in a corner of the screen. It's also used by
+// the frontend's UI scaling (use-ui-scale.ts) to decide whether a fullscreen
 // window's viewport size should be allowed to scale the UI down, not just
 // up: gamescope renders at an internal resolution and then uniformly
 // stretches that to the real display, so a lower internal resolution needs

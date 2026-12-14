@@ -141,8 +141,6 @@ export type Settings = {
   maxDownloadThreads: number;
   forceOffline: boolean;
   quitOnClose: boolean;
-  windowedLaunchPicker: boolean;
-  startFullscreen: boolean;
   uiScale: number;
   lunaTranslatorPath: string | null;
   lunaBridgePath: string | null;

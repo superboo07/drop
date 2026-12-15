@@ -304,7 +304,10 @@ async fn upload(bundle: Bundle) -> Result<bool, String> {
     let url = generate_url(&["/api/v1/client/logs"], &[]).map_err(|e| e.to_string())?;
     let response = DROP_CLIENT_ASYNC
         .post(url)
-        .header("Authorization", generate_authorization_header())
+        .header(
+            "Authorization",
+            generate_authorization_header().map_err(|e| e.to_string())?,
+        )
         .timeout(UPLOAD_TIMEOUT)
         .json(&bundle)
         .send()

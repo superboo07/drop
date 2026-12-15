@@ -301,9 +301,11 @@ impl GameDownloadAgent {
         )
         .map_err(ApplicationDownloadError::Communication)?;
 
+        let header = generate_authorization_header()
+            .map_err(|e| ApplicationDownloadError::Communication(e.into()))?;
         let response = client
             .get(url)
-            .header("Authorization", generate_authorization_header())
+            .header("Authorization", header)
             .send()
             .await
             .map_err(|e| ApplicationDownloadError::Communication(e.into()))?;

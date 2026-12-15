@@ -49,6 +49,10 @@ impl ScheduleTask for GameUpdater {
                 return Ok(());
             };
         };
+        // Signed out: nothing to check against until this client signs in.
+        if borrow_db_checked().auth.is_none() {
+            return Ok(());
+        }
 
         self.no_internet = false;
 

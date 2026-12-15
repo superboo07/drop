@@ -38,7 +38,17 @@ pub async fn fetch_object(
         return cache_result.try_into();
     }
 
-    let header = generate_authorization_header();
+    // Signed out: no fetching, but whatever is cached (even expired) still
+    // serves, the same as when the server can't be reached.
+    let header = match generate_authorization_header() {
+        Ok(header) => header,
+        Err(e) => {
+            return match cache_result {
+                Ok(cache_result) => cache_result.try_into(),
+                Err(_) => Err(CacheError::Remote(e.into())),
+            };
+        }
+    };
     let client = DROP_CLIENT_ASYNC.clone();
     let url = format!("{}api/v1/client/object/{object_id}", DB.fetch_base_url());
     let response = client.get(url).header("Authorization", header).send().await;

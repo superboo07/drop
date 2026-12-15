@@ -69,10 +69,25 @@ struct Claims {
     nbf: usize,
 }
 
-pub fn generate_authorization_header() -> String {
+/// The client has no stored credentials: it was never paired with a server,
+/// or it was signed out. Anything that needs to authenticate has to handle
+/// this - signing out leaves the app running, and the frontend and background
+/// tasks keep making requests.
+#[derive(Debug, Clone, Copy)]
+pub struct NotSignedIn;
+
+impl std::fmt::Display for NotSignedIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "This client isn't signed in to a server.")
+    }
+}
+
+impl std::error::Error for NotSignedIn {}
+
+pub fn generate_authorization_header() -> Result<String, NotSignedIn> {
     let certs = {
         let db = borrow_db_checked();
-        db.auth.clone().expect("Authorisation not initialised")
+        db.auth.clone().ok_or(NotSignedIn)?
     };
 
     let system_time: usize = SystemTime::now()
@@ -92,7 +107,7 @@ pub fn generate_authorization_header() -> String {
     )
     .expect("failed to sign jwt");
 
-    format!("JWT {} {}", certs.client_id, jwt)
+    Ok(format!("JWT {} {}", certs.client_id, jwt))
 }
 
 pub async fn fetch_user() -> Result<User, RemoteAccessError> {
@@ -171,7 +186,7 @@ pub async fn request_capability(capability: &str) -> Result<(), RemoteAccessErro
 
     let response = DROP_CLIENT_ASYNC
         .post(url.to_string())
-        .header("Authorization", generate_authorization_header())
+        .header("Authorization", generate_authorization_header()?)
         .timeout(REQUEST_TIMEOUT)
         .json(&body)
         .send()

@@ -876,7 +876,7 @@ async fn recieve_handshake_logic(app: &AppHandle, path: String) -> Result<(), Re
     }
 
     let web_token = {
-        let header = generate_authorization_header();
+        let header = generate_authorization_header()?;
         debug!("requesting web token");
         let token = client
             .post(base_url.join("/api/v1/client/user/webtoken")?)

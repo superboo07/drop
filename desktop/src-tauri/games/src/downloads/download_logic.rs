@@ -65,7 +65,8 @@ pub async fn download_game_chunk(
 
     let start = Instant::now();
 
-    let header = generate_authorization_header();
+    let header = generate_authorization_header()
+        .map_err(|e| ApplicationDownloadError::Communication(e.into()))?;
 
     let url = Url::parse(depot)
         .map_err(|v| ApplicationDownloadError::DownloadError(v.into()))?

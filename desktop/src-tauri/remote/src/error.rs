@@ -36,6 +36,7 @@ pub enum RemoteAccessError {
     CorruptedState,
     NoDepots,
     FailedDownload,
+    NotSignedIn,
 }
 
 impl Display for RemoteAccessError {
@@ -110,6 +111,9 @@ impl Display for RemoteAccessError {
                 "There are no download depots configured on the server. Contact your server admin."
             ),
             RemoteAccessError::FailedDownload => write!(f, "Failed to download."),
+            RemoteAccessError::NotSignedIn => {
+                write!(f, "{}", crate::auth::NotSignedIn)
+            }
         }
     }
 }
@@ -127,6 +131,11 @@ impl From<reqwest_middleware::Error> for RemoteAccessError {
 impl From<reqwest_websocket::Error> for RemoteAccessError {
     fn from(err: reqwest_websocket::Error) -> Self {
         RemoteAccessError::FetchErrorWS(Arc::new(err))
+    }
+}
+impl From<crate::auth::NotSignedIn> for RemoteAccessError {
+    fn from(_: crate::auth::NotSignedIn) -> Self {
+        RemoteAccessError::NotSignedIn
     }
 }
 impl From<ParseError> for RemoteAccessError {

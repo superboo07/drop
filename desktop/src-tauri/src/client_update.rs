@@ -426,7 +426,10 @@ async fn install(app: &AppHandle, update: &OfferedUpdate) -> Result<(), InstallE
         .map_err(|e| e.to_string())?;
     let response = get_client_download()
         .get(url)
-        .header("Authorization", generate_authorization_header())
+        .header(
+            "Authorization",
+            generate_authorization_header().map_err(|e| e.to_string())?,
+        )
         .send()
         .await
         .map_err(|e| format!("Couldn't start the download: {e}"))?;

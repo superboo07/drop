@@ -354,7 +354,7 @@ fn fetch_server_hashes(
     )?;
     let response = DROP_CLIENT_SYNC
         .get(url)
-        .header("Authorization", generate_authorization_header())
+        .header("Authorization", generate_authorization_header()?)
         .send()?;
     if !response.status().is_success() {
         return Err(RemoteAccessError::ManifestDownloadFailed(

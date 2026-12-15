@@ -94,6 +94,10 @@ impl ScheduleTask for PlaytimeSyncer {
                 return Ok(());
             }
         }
+        // Signed out: sessions stay queued until this client signs in again.
+        if borrow_db_checked().auth.is_none() {
+            return Ok(());
+        }
 
         let pending: Vec<PendingPlaytimeSession> = {
             let db = borrow_db_checked();
@@ -119,7 +123,7 @@ impl ScheduleTask for PlaytimeSyncer {
         let url = generate_url(&["/api/v1/client/playtime"], &[])?;
         let response = DROP_CLIENT_ASYNC
             .post(url)
-            .header("Authorization", generate_authorization_header())
+            .header("Authorization", generate_authorization_header()?)
             .json(&body)
             .send()
             .await?;

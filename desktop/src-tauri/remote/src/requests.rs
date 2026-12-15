@@ -30,9 +30,10 @@ pub fn generate_url(
 }
 
 pub async fn make_authenticated_get(url: Url) -> Result<reqwest::Response, Error> {
+    let header = generate_authorization_header().map_err(Error::middleware)?;
     DROP_CLIENT_ASYNC
         .get(url)
-        .header("Authorization", generate_authorization_header())
+        .header("Authorization", header)
         .timeout(REQUEST_TIMEOUT)
         .send()
         .await

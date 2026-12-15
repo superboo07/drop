@@ -21,7 +21,16 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
+import tls from "node:tls";
 import { fileURLToPath } from "node:url";
+
+// Trust the system's CAs as well as Node's bundled list, so a server behind
+// a local CA (one installed on this machine, as the dev container installs
+// the host's) is reachable over HTTPS. Node only reads the system store on
+// its own when started with NODE_USE_SYSTEM_CA=1 / --use-system-ca.
+tls.setDefaultCACertificates([
+  ...new Set([...tls.getCACertificates("default"), ...tls.getCACertificates("system")]),
+]);
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../../..");

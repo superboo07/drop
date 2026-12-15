@@ -27,9 +27,7 @@ commit that builds on one is judged on its own.
 | `99039bfe` | bump markdown-it to 14.3.3 in /desktop/main (#519) | Already there: we were on 14.3.3. |
 | `0fed68be` | bump nuxt to 4.6.4 in /desktop/main (#544) | We're ahead, on 4.7.1. |
 | `ec1cb195` | Fixed missing proton icon in settings (#557) | Same fix as our `b1c6d683` (the logo's path under the app's baseURL). |
-| `c7735621`, `99eac72f`, `bd96732e` | LaunchBox metadata provider (#533), its ESRB/companies fix (#546), its saxy import fix (#548) | Not decided yet: a new feature, conflicting in `server/package.json` and the lockfile. |
 | `20d4dbe9` | Hide games by tag (#547) | Not decided yet: a new feature, conflicting in `user.prisma` and touching age restrictions, where we have our own work. |
-| `0c0f06fd` | Updated README (#558) | Cosmetic restyle, conflicting with our fork notice. |
 | `df908490` | Implementing Playtime Tracking (#506) | We already track playtime, in more detail and first: `9f26d793` (session ledger and sync endpoints), `6f5d1619` (cross-device, and already-paired clients), `4eda7c1e` (periodic checkpointing), `c106f3d1`. Upstream's `/api/v1/client/playtime/[gameid]/` routes would collide with our `playtime/[gameid].get.ts`. |
 
 ## Picked, but not as-is
@@ -47,3 +45,5 @@ These are applied — the `+` from `git cherry` is expected, not a to-do.
 | `1455e082` | `49baaccc` | next 15.5.29 (critical image-optimizer RCE and others fixed): same, lockfile regenerated from ours. |
 | `a3042006` | `a64f368d` | astro: same, lockfile regenerated from ours; resolves 7.5.1, the newest the `^7.4.7` range allows. |
 | `46aeb8a5` | `d1be5a0b` | pnpm from npm instead of corepack, merged into our layer-ordered base stage: still only `package.json` copied there, plus a `pnpm --version` check; our `.dockerignore` already had the rest, so only `/.pnpm-store` came in. Comments on the runtime stage's npm removal updated. Verified on node:lts = Node 26.15.0. |
+| `c7735621` | `ef6b503c` | LaunchBox provider: `server/package.json` keeps our `micromark-util-sanitize-uri` beside upstream's `node-stream-zip` and `saxy`; lockfile regenerated from ours. Its migration (`20261102000000`) sorts before our `20261214000000`, which `migrate deploy` doesn't mind. Its fixes `99eac72f` and `bd96732e` applied as-is. |
+| `0c0f06fd` | `623a26e9` | Took upstream's README restyle and kept our fork notice, moved to just below the badges. |

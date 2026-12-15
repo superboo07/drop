@@ -131,17 +131,22 @@ fn version(app: &AppHandle) -> String {
 }
 
 fn session() -> String {
-    if std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some() {
+    if utils::gamescope::shown_by_gamescope() {
         return "gamescope".to_string();
     }
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
     let kind = std::env::var("XDG_SESSION_TYPE").ok();
-    match (desktop, kind) {
+    let session = match (desktop, kind) {
         (Some(desktop), Some(kind)) => format!("{desktop} ({kind})"),
         (Some(desktop), None) => desktop,
         (None, Some(kind)) => kind,
         (None, None) => std::env::consts::OS.to_string(),
+    };
+    // A desktop running inside gamescope (SteamOS's nested desktop).
+    if std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some() {
+        return format!("{session} in gamescope");
     }
+    session
 }
 
 /// [name, value, flagged]: flagged values differ from a normal desktop start

@@ -91,11 +91,14 @@ impl XServer {
         let (ready_read, ready_write) = ready_pipe()?;
         let ready_fd = ready_write.as_raw_fd().to_string();
 
-        // gamescope advertises its own compositor separately from whatever it
-        // is itself nested inside, and in its session WAYLAND_DISPLAY is not
-        // always the one we want to connect to (or set at all) - so take
-        // gamescope's socket when it names one.
-        let gamescope_socket = std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY");
+        // Open the session where Drop's own window is. When gamescope shows
+        // Drop directly, that's gamescope's socket: in its session
+        // WAYLAND_DISPLAY is not always the one we want to connect to (or set
+        // at all). In a desktop running inside gamescope (SteamOS's nested
+        // desktop) it's that desktop's own socket - the session is then a
+        // window there, like Drop's. See utils::gamescope.
+        let gamescope_socket = std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY")
+            .filter(|_| utils::gamescope::shown_by_gamescope());
         let wayland_socket = gamescope_socket.or_else(|| std::env::var_os("WAYLAND_DISPLAY"));
 
         let mut command = if let Some(wayland_socket) = wayland_socket {

@@ -103,9 +103,9 @@ pub fn fetch_system_data() -> SystemData {
     )
 }
 
-// gamescope sets this to point at its own compositor's Wayland socket
-// (distinct from any outer WAYLAND_DISPLAY it's nested inside), so its
-// presence is a reliable signal that we're running under it. It decides
+// Whether gamescope shows Drop's windows itself - not merely whether Drop
+// runs somewhere under gamescope: a desktop nested inside it (SteamOS's
+// nested desktop) is a desktop like any other. See utils::gamescope. It decides
 // whether Drop's windows (the main window and the launch picker) open
 // fullscreen - gamescope shows one surface at a time, so a desktop-sized
 // window there would just sit in a corner of the screen. It's also used by
@@ -118,7 +118,7 @@ pub fn fetch_system_data() -> SystemData {
 // no such stretch to compensate for, so it shouldn't get smaller.
 #[tauri::command]
 pub fn is_gamescope() -> bool {
-    std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some()
+    utils::gamescope::shown_by_gamescope()
 }
 
 // Every emulator (as a game on the server) and version of it that a

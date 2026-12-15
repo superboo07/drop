@@ -1151,7 +1151,7 @@ fn start_luna_session(
 fn show_main_window_under_gamescope(app_handle: &AppHandle) -> bool {
     use tauri::Manager as _;
 
-    if std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_none() {
+    if !utils::gamescope::shown_by_gamescope() {
         return false;
     }
     match app_handle.get_window("main") {

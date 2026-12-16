@@ -433,7 +433,18 @@
             v-model="installDir"
           />
           <p
-            v-if="emulatorInstallDir && installDir === emulatorInstallDir.index"
+            v-if="
+              currentInstallDirIndex !== undefined &&
+              installDir === currentInstallDirIndex
+            "
+            class="mt-1 text-sm text-zinc-400"
+          >
+            Where it's installed now
+          </p>
+          <p
+            v-else-if="
+              emulatorInstallDir && installDir === emulatorInstallDir.index
+            "
             class="mt-1 text-sm text-zinc-400"
           >
             Default for {{ emulatorInstallDir.emulatorName }} games
@@ -948,8 +959,31 @@ const emulatorInstallDir = computed(() => {
   }
   return undefined;
 });
+
+// The install directory an existing install (even a partial one) is in, if
+// it's still one of them. A game always goes to <install directory>/<its
+// folder>, so picking that one keeps an update, a reinstall or another
+// version where the game already is.
+const currentInstallDirIndex = computed(() => {
+  if (status.value.type !== "Installed" || !installDirs.value) return undefined;
+  const installed = trimTrailingSeparators(status.value.install_dir);
+  const index = installDirs.value.findIndex((dir) => {
+    const base = trimTrailingSeparators(dir);
+    // Directly inside it: one more path component, no further separator.
+    return (
+      installed.startsWith(base) &&
+      /^[\\/][^\\/]+$/.test(installed.slice(base.length))
+    );
+  });
+  return index === -1 ? undefined : index;
+});
+function trimTrailingSeparators(path: string) {
+  return path.replace(/[\\/]+$/, "");
+}
+
+// Where the game already is comes first, then its emulator's directory.
 watch(
-  () => emulatorInstallDir.value?.index,
+  () => currentInstallDirIndex.value ?? emulatorInstallDir.value?.index,
   (index, previous) => {
     if (index !== undefined) installDir.value = index;
     // Switched to a version without one: undo our pick, not the user's.

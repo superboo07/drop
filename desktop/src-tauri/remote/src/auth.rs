@@ -202,6 +202,35 @@ pub async fn request_capability(capability: &str) -> Result<(), RemoteAccessErro
     Ok(())
 }
 
+/// The app state at startup, from the local database and cache alone - no
+/// network, so the window opens straight away even with the server
+/// unreachable. A paired client starts signed in as the cached user (or
+/// offline, if no user is cached yet); `setup` then runs in the background
+/// and corrects it once the server has answered.
+pub fn cached_setup() -> (AppStatus, Option<User>) {
+    if borrow_db_checked().auth.is_none() {
+        return (AppStatus::SignedOut, None);
+    }
+
+    match get_cached_object::<User>("user") {
+        Ok(user) => (AppStatus::SignedIn, Some(user)),
+        Err(_) => (AppStatus::Offline, None),
+    }
+}
+
+/// Re-requests the server-gated capabilities this client uses, so installs
+/// paired before a capability existed still get it. Idempotent server-side.
+/// Nothing waits on the result, so this runs detached and concurrently.
+fn request_capabilities_in_background() {
+    for capability in ["trackPlaytime", "clientLogs"] {
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = request_capability(capability).await {
+                warn!("failed to request {capability} capability: {e:?}");
+            }
+        });
+    }
+}
+
 pub async fn setup() -> (AppStatus, Option<User>) {
     let auth = {
         let data = borrow_db_checked();
@@ -221,11 +250,7 @@ pub async fn setup() -> (AppStatus, Option<User>) {
             warn!("Could not cache user object with error {e}");
         }
 
-        for capability in ["trackPlaytime", "clientLogs"] {
-            if let Err(e) = request_capability(capability).await {
-                warn!("failed to request {capability} capability: {e:?}");
-            }
-        }
+        request_capabilities_in_background();
 
         return (AppStatus::SignedIn, Some(user_result));
     }

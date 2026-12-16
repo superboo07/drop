@@ -298,7 +298,7 @@ async function saveSettings() {
     }, 2000);
 
   } catch (error) {
-    console.error('Failed to save settings:', error);
+    reportFailure("Couldn't save the download settings", error);
   } finally {
     saveState.loading = false;
   }

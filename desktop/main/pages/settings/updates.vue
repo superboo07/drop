@@ -285,7 +285,7 @@ async function check() {
   try {
     await checkForClientUpdate();
   } catch (e) {
-    console.error("update check failed", e);
+    reportFailure("Couldn't check for updates", e);
   }
 }
 
@@ -311,7 +311,7 @@ async function saveBranch(value: UpdateBranch) {
       newSettings: { updateBranch: value },
     });
   } catch (error) {
-    console.error("Failed to update branch setting:", error);
+    reportFailure("Couldn't change the update branch", error);
     branch.value = previous;
     return;
   }
@@ -324,7 +324,7 @@ watch(checkOnStart, async (newValue) => {
       newSettings: { checkUpdatesOnStart: newValue },
     });
   } catch (error) {
-    console.error("Failed to update check-on-start setting:", error);
+    reportFailure("Couldn't change the check-on-start setting", error);
     checkOnStart.value = !newValue;
   }
 });

@@ -18,7 +18,8 @@ watch(
       if (!names.value[job.gameId])
         useGame(job.gameId)
           .then(({ game }) => (names.value[job.gameId] = game.mName))
-          .catch(() => {});
+          // The toast falls back to the game's id; nothing else depends on it
+          .catch((e) => console.warn(`couldn't look up ${job.gameId}'s name`, e));
       // Failures stay up until they're dealt with
       if (job.state === "Succeeded" && !timers.has(job.gameId))
         timers.set(

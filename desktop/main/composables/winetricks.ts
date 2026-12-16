@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { platform } from "@tauri-apps/plugin-os";
 import type { WinetricksJob, WinetricksVerbProgress } from "~/types";
 
 /** Each game's winetricks job (running, or finished and not yet dismissed) */
@@ -47,7 +48,10 @@ invokeWithTimeout<WinetricksJob[]>("fetch_winetricks_jobs")
       jobs.map((job) => [job.gameId, job]),
     );
   })
-  .catch(() => {});
+  .catch((e) => {
+    // The commands only exist on Linux: failing elsewhere is expected
+    if (platform() === "linux") reportFailure("Couldn't load winetricks jobs", e);
+  });
 
 export const useWinetricksJob = (gameId: MaybeRefOrGetter<string>) => {
   const jobs = useWinetricksJobs();

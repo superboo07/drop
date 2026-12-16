@@ -187,7 +187,7 @@ async function openDataDir() {
   try {
     await invokeWithTimeout("open_fs", { path: dataDir.value });
   } catch (error) {
-    console.error("Failed to open data dir:", error);
+    reportFailure("Couldn't open the data folder", error);
   }
 }
 
@@ -200,7 +200,7 @@ watch(sendAutomatically, async (newValue) => {
       newSettings: { sendLogsAutomatically: newValue },
     });
   } catch (error) {
-    console.error("Failed to update send-logs setting:", error);
+    reportFailure("Couldn't change the send-logs setting", error);
     sendAutomatically.value = !newValue;
   }
 });
@@ -227,7 +227,7 @@ async function openLogFile() {
     const logPath = `${dataDir.value}/drop.log`;
     await invokeWithTimeout("open_fs", { path: logPath });
   } catch (error) {
-    console.error("Failed to open log file:", error);
+    reportFailure("Couldn't open the log file", error);
   }
 }
 </script>

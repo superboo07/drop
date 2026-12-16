@@ -419,7 +419,7 @@ async function loadEmulators(): Promise<EmulatorEntry[]> {
       }
     }
   } catch (e) {
-    console.error("failed to fetch library for emulators", e);
+    reportFailure("Couldn't load your library's emulators", e);
   }
 
   const referenced = await invokeWithTimeout<
@@ -454,7 +454,9 @@ async function loadEmulators(): Promise<EmulatorEntry[]> {
           });
         }
       } catch (e) {
-        console.error(`failed to fetch versions of ${emulator.id}`, e);
+        // One title for all of them: a dead server fails every emulator the
+        // same way, and should show one dialog, not one per emulator
+        reportFailure("Couldn't load emulator versions", e);
       }
       for (const [versionId, version] of Object.entries(
         overrides.value[emulator.id]?.versions ?? {},

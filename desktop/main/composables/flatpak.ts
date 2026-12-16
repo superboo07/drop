@@ -11,7 +11,7 @@ export const useFlatpakApps = () => {
         apps.value = result;
       })
       .catch((e) => {
-        console.error("failed to list flatpak apps", e);
+        reportFailure("Couldn't list Flatpak apps", e);
         apps.value = [];
       });
     return loading;

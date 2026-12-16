@@ -71,7 +71,11 @@ impl Middleware for AutoOfflineMiddleware {
             Err(err) => match err {
                 Error::Middleware(error) => Err(Error::Middleware(error)),
                 Error::Reqwest(error) => {
-                    if error.is_connect() {
+                    // A server that hangs is as unusable as one that refuses
+                    // connections: without timeouts here, Drop stayed
+                    // "online" and every load waited out the full timeout.
+                    // Any later successful response switches back (above).
+                    if error.is_connect() || error.is_timeout() {
                         // Spawn to defer this action - the state will most likely be locked
                         tauri::async_runtime::spawn(async move {
                             let lock = DROP_APP_HANDLE.lock().await;

@@ -32,7 +32,7 @@ import {
   setupHooks,
 } from "./composables/state-navigation.js";
 import { listen } from "@tauri-apps/api/event";
-import type { AppState, Settings } from "./types.js";
+import { AppStatus, type AppState, type Settings } from "./types.js";
 
 const router = useRouter();
 const route = useRoute();
@@ -76,11 +76,26 @@ async function loadUiScale() {
 useLiveUiScale(uiScaleRef);
 
 try {
-  await Promise.all([fetchState(), loadUiScale()]);
-
-  listen("update_state", (event) => {
-    state.value = event.payload as AppState;
+  // Registered before the first fetch_state: the backend starts from cached
+  // state and checks the server in the background, and that result can
+  // land at any point during startup.
+  await listen("update_state", (event) => {
+    const next = event.payload as AppState;
+    const previous = state.value?.status;
+    state.value = next;
+    // The background check found the session revoked server-side
+    if (
+      next.status === AppStatus.SignedInNeedsReauth &&
+      previous !== AppStatus.SignedInNeedsReauth &&
+      route.path !== "/launch-picker"
+    ) {
+      router.replace("/auth/signedout").catch((e) => {
+        console.error("router.replace to /auth/signedout failed", e);
+      });
+    }
   });
+
+  await Promise.all([fetchState(), loadUiScale()]);
 
   listen("window_visibility_change", () => {
     document.dispatchEvent(new Event("visibilitychange"));

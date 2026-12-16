@@ -156,12 +156,9 @@ async fn setup(handle: AppHandle) -> AppState {
 
     debug!("database is set up");
 
-    // TODO: Account for possible failure
-    let (app_status, user) = auth::setup().await;
-
-    if app_status == AppStatus::SignedIn {
-        tauri::async_runtime::spawn(client_logs::send_crash_reports(handle.clone()));
-    }
+    // Local only: the server is checked by `refresh_auth_state` once the
+    // window is up, so a slow or unreachable server can't delay startup.
+    let (app_status, user) = auth::cached_setup();
 
     let db_handle = borrow_db_checked();
     let mut missing_games = Vec::new();
@@ -204,6 +201,34 @@ async fn setup(handle: AppHandle) -> AppState {
         status: app_status,
         user,
         umu_state,
+    }
+}
+
+/// Checks the startup state `setup` took from the cache against the server,
+/// in the background, and tells the frontend (`update_state`) the outcome:
+/// still signed in, offline, or signed out server-side (needs re-auth).
+async fn refresh_auth_state(handle: AppHandle) {
+    let provisional = handle.state::<Mutex<AppState>>().lock().status;
+    if matches!(provisional, AppStatus::NotConfigured | AppStatus::SignedOut) {
+        return;
+    }
+
+    let (app_status, user) = auth::setup().await;
+    debug!("background auth check finished: {app_status:?}");
+
+    {
+        let state = handle.state::<Mutex<AppState>>();
+        let mut state_lock = state.lock();
+        state_lock.status = app_status;
+        // Offline keeps whichever cached user it started with
+        if user.is_some() || app_status != AppStatus::Offline {
+            state_lock.user = user;
+        }
+        app_emit!(&handle, "update_state", &*state_lock);
+    }
+
+    if app_status == AppStatus::SignedIn {
+        client_logs::send_crash_reports(handle).await;
     }
 }
 
@@ -381,15 +406,10 @@ pub fn run() {
 
                 let handle = app.handle().clone();
 
-                let width = 1536.0;
-                let height = 864.0;
-
                 // Under gamescope (e.g. a Steam Deck's game mode) there's no
                 // desktop to size a window against: it shows one surface at
                 // a time, so fill the screen there and open a normal-sized
                 // window everywhere else.
-                let start_fullscreen = settings::is_gamescope();
-
                 let mut main_window_builder = WindowBuilder::new(&handle, "main")
                     .title("Drop Desktop App")
                     .min_inner_size(1000.0, 500.0)
@@ -397,40 +417,17 @@ pub fn run() {
                     .shadow(false)
                     .visible(false);
 
-                main_window_builder = if start_fullscreen {
+                main_window_builder = if settings::is_gamescope() {
                     main_window_builder.fullscreen(true)
                 } else {
-                    main_window_builder.inner_size(width, height)
+                    main_window_builder.inner_size(MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT)
                 };
 
-                let main_window = main_window_builder
+                main_window_builder
                     .build()
                     .expect("failed to build main window");
 
-                // Fullscreen windows don't resolve to `width`/`height` above, so read
-                // back whatever size was actually applied (monitor resolution) for the
-                // child webview's initial size -- `auto_resize` keeps it in sync with
-                // any resizes after that.
-                let (child_width, child_height) = if start_fullscreen {
-                    match main_window.inner_size() {
-                        Ok(size) => {
-                            let scale = main_window.scale_factor().unwrap_or(1.0);
-                            (size.width as f64 / scale, size.height as f64 / scale)
-                        }
-                        Err(_) => (width, height),
-                    }
-                } else {
-                    (width, height)
-                };
-
-                main_window
-                    .add_child(
-                        WebviewBuilder::new("frontend", WebviewUrl::App("main".into()))
-                            .auto_resize(),
-                        LogicalPosition::new(0., 0.),
-                        LogicalSize::new(child_width, child_height),
-                    )
-                    .expect("failed to create frontend webview");
+                let _ = ::process::process_manager::SHOW_MAIN_WINDOW_HOOK.set(show_main_window);
 
                 // On Linux/Windows, `on_open_url` only fires when a *second*
                 // instance is forwarded to this already-running one (via the
@@ -443,26 +440,27 @@ pub fn run() {
                 // The window is built hidden and only shown here for a
                 // normal launch -- if Steam cold-started Drop purely to run
                 // a game via its shortcut, the user just wants the game, not
-                // Drop's own window popping up too.
-                let launched_to_run_a_game = app
+                // Drop's own window popping up too. Its webview isn't even
+                // built then (see `show_main_window`), so no second full copy
+                // of the app loads, unseen, alongside the launch picker.
+                let startup_urls = app
                     .deep_link()
                     .get_current()
                     .ok()
                     .flatten()
-                    .map(|urls| {
-                        let mut is_game_launch = false;
-                        for url in &urls {
-                            is_game_launch |= url.host_str() == Some("launch");
-                            handle_deep_link_url(url, &handle);
-                        }
-                        is_game_launch
-                    })
-                    .unwrap_or(false);
+                    .unwrap_or_default();
+                let launched_to_run_a_game = startup_urls
+                    .iter()
+                    .any(|url| url.host_str() == Some("launch"));
 
-                if !launched_to_run_a_game
-                    && let Err(e) = main_window.show()
-                {
-                    warn!("failed to show main window: {e}");
+                // Before handling the URLs: a handshake one reports its
+                // progress to the main window's frontend.
+                if !launched_to_run_a_game {
+                    show_main_window(&handle);
+                }
+
+                for url in &startup_urls {
+                    handle_deep_link_url(url, &handle);
                 }
 
                 app.deep_link().on_open_url(move |event| {
@@ -513,22 +511,15 @@ pub fn run() {
                         )
                         .menu(&menu)
                         .on_menu_event(|app, event| match event.id.as_ref() {
-                            "open" => match app.get_window("main") {
-                                Some(window) => {
-                                    #[cfg(target_os = "linux")]
-                                    {
-                                        // Resume webview rendering after showing
-                                        app_emit!(app, "window_visibility_change", ());
-                                    }
-
-                                    if let Err(e) = window.show() {
-                                        warn!("failed to show main window: {e}");
-                                    }
+                            "open" => {
+                                #[cfg(target_os = "linux")]
+                                {
+                                    // Resume webview rendering after showing
+                                    app_emit!(app, "window_visibility_change", ());
                                 }
-                                None => warn!(
-                                    "tray 'open' clicked but no main window exists"
-                                ),
-                            },
+
+                                show_main_window(app);
+                            }
                             "quit" => {
                                 app.exit(0);
                             }
@@ -567,6 +558,8 @@ pub fn run() {
                 }
 
                 tokio::spawn(async move { scheduler_task().await });
+
+                tauri::async_runtime::spawn(refresh_auth_state(app.handle().clone()));
             });
 
             Ok(())
@@ -582,7 +575,12 @@ pub fn run() {
             });
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+            // Only the main window goes to the tray. Others (the launch
+            // picker) really close: hidden, one would come back with its
+            // old game or error the next time a link reopened it.
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == "main"
+            {
                 let quit_on_close = borrow_db_checked().settings.quit_on_close;
                 if !quit_on_close {
                     run_on_tray(|| {
@@ -613,6 +611,51 @@ pub fn run() {
             }
         }
     });
+}
+
+const MAIN_WINDOW_WIDTH: f64 = 1536.0;
+const MAIN_WINDOW_HEIGHT: f64 = 864.0;
+
+/// Shows the main window, first giving it its webview ("frontend") if it has
+/// none yet. That is built here, on first show, rather than with the window:
+/// a cold start from a game's Steam shortcut keeps the window hidden, and
+/// loading the whole app into it then only slowed down the launch picker
+/// (or the game) the user actually asked for.
+fn show_main_window(app: &AppHandle) {
+    let Some(window) = app.get_window("main") else {
+        warn!("no main window to show");
+        return;
+    };
+
+    if app.get_webview("frontend").is_none() {
+        // Fullscreen windows (under gamescope) don't have the default size,
+        // so read back whatever size was actually applied (the monitor's)
+        // for the webview's initial size -- `auto_resize` keeps it in sync
+        // with any resizes after that.
+        let (width, height) = if settings::is_gamescope() {
+            match window.inner_size() {
+                Ok(size) => {
+                    let scale = window.scale_factor().unwrap_or(1.0);
+                    (size.width as f64 / scale, size.height as f64 / scale)
+                }
+                Err(_) => (MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT),
+            }
+        } else {
+            (MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT)
+        };
+
+        if let Err(e) = window.add_child(
+            WebviewBuilder::new("frontend", WebviewUrl::App("main".into())).auto_resize(),
+            LogicalPosition::new(0., 0.),
+            LogicalSize::new(width, height),
+        ) {
+            warn!("failed to create frontend webview: {e}");
+        }
+    }
+
+    if let Err(e) = window.show() {
+        warn!("failed to show main window: {e}");
+    }
 }
 
 static TRAY_DISABLED: AtomicBool = AtomicBool::new(false);
@@ -665,8 +708,15 @@ fn handle_deep_link_url(url: &Url, handle: &AppHandle) {
 
         let needs_setup = {
             let db_lock = borrow_db_checked();
+            let status = db_lock.applications.game_statuses.get(&game_id);
+            // What decides between the picker and a direct launch, for
+            // when a link launch goes wrong
+            info!(
+                "deep link game status: {status:?}, installed version: {:?}",
+                db_lock.applications.installed_game_version.get(&game_id)
+            );
             !matches!(
-                db_lock.applications.game_statuses.get(&game_id),
+                status,
                 Some(GameDownloadStatus::Installed {
                     install_type: InstalledGameType::Installed,
                     ..
@@ -678,11 +728,18 @@ fn handle_deep_link_url(url: &Url, handle: &AppHandle) {
             Vec::new()
         } else {
             ::process::process_manager::ProcessManager::get_launch_options(game_id.clone())
-                .unwrap_or_default()
+                .unwrap_or_else(|e| {
+                    warn!("couldn't read launch options for {game_id}: {e}");
+                    Vec::new()
+                })
         };
+        info!(
+            "deep link: {} launch option(s), needs setup: {needs_setup}",
+            launch_options.len()
+        );
 
         if launch_options.len() > 1 {
-            open_launch_picker_window(handle, &game_id);
+            open_launch_picker_window(handle, &game_id, None);
         } else {
             let result = ::process::PROCESS_MANAGER
                 .lock()
@@ -690,6 +747,10 @@ fn handle_deep_link_url(url: &Url, handle: &AppHandle) {
             if let Err(e) = result {
                 warn!("Failed to launch game via deep link: {e}");
                 client_logs::report_launch_error(&game_id, &e);
+                // Drop's own window is hidden on a launch-only start, so
+                // without this the failure shows nowhere and the user is
+                // left waiting on a game that will never start.
+                open_launch_picker_window(handle, &game_id, Some(&e.to_string()));
             }
         }
     } else {
@@ -697,7 +758,9 @@ fn handle_deep_link_url(url: &Url, handle: &AppHandle) {
     }
 }
 
-fn open_launch_picker_window(handle: &AppHandle, game_id: &str) {
+/// The launch picker, or with `error`, the same window reporting why a
+/// launch from a link failed.
+fn open_launch_picker_window(handle: &AppHandle, game_id: &str, error: Option<&str>) {
     if let Some(window) = handle.get_window("launch-picker") {
         let _ = window.show();
         let _ = window.set_focus();
@@ -762,8 +825,11 @@ fn open_launch_picker_window(handle: &AppHandle, game_id: &str) {
         }
     };
 
-    let encoded_id = urlencoding::encode(game_id);
-    let webview_url = WebviewUrl::App(format!("main/launch-picker?id={encoded_id}").into());
+    let mut url = format!("main/launch-picker?id={}", urlencoding::encode(game_id));
+    if let Some(error) = error {
+        url.push_str(&format!("&error={}", urlencoding::encode(error)));
+    }
+    let webview_url = WebviewUrl::App(url.into());
 
     if let Err(e) = window.add_child(
         WebviewBuilder::new("launch-picker", webview_url).auto_resize(),

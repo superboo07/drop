@@ -150,7 +150,7 @@ async function cancel() {
   try {
     await invoke("cancel_uninstall", { gameId });
   } catch (e) {
-    console.error("failed to cancel uninstall", e);
+    reportFailure("Couldn't cancel the uninstall", e);
   } finally {
     remove(gameId);
   }
@@ -170,7 +170,7 @@ onMounted(async () => {
     );
     existing.forEach(add);
   } catch (e) {
-    console.error("failed to fetch pending uninstall choices", e);
+    reportFailure("Couldn't load pending uninstalls", e);
   }
 });
 </script>

@@ -171,7 +171,7 @@ onMounted(async () => {
     const existing = await invoke<PendingConflicts[]>("fetch_file_conflicts");
     existing.forEach(add);
   } catch (e) {
-    console.error("failed to fetch pending file conflicts", e);
+    reportFailure("Couldn't load pending file conflicts", e);
   }
 });
 </script>

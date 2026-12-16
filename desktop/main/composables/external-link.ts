@@ -4,6 +4,6 @@
 // backend instead, which knows how to open them reliably.
 export function openExternalLink(url: string) {
   invokeWithTimeout("open_fs", { path: url }).catch((error) => {
-    console.error(`Failed to open external link "${url}":`, error);
+    reportFailure(`Couldn't open "${url}"`, error);
   });
 }

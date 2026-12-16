@@ -85,6 +85,11 @@ pub struct LaunchFailure {
 /// (src/client_logs.rs), which this crate can't depend on.
 pub static LAUNCH_FAILURE_HOOK: OnceLock<fn(LaunchFailure)> = OnceLock::new();
 
+/// Shows Drop's main window, building its webview first if it has none yet:
+/// a Steam shortcut's cold start leaves it unbuilt (src/lib.rs). Set by the
+/// app, which owns how that webview is made.
+pub static SHOW_MAIN_WINDOW_HOOK: OnceLock<fn(&AppHandle)> = OnceLock::new();
+
 #[derive(Serialize)]
 pub struct LaunchOption {
     name: String,
@@ -1149,17 +1154,11 @@ fn start_luna_session(
 /// Returns whether this is gamescope at all.
 #[cfg(target_os = "linux")]
 fn show_main_window_under_gamescope(app_handle: &AppHandle) -> bool {
-    use tauri::Manager as _;
-
     if !utils::gamescope::shown_by_gamescope() {
         return false;
     }
-    match app_handle.get_window("main") {
-        Some(window) => {
-            if let Err(e) = window.show() {
-                warn!("could not show Drop's window for the nested session: {e}");
-            }
-        }
+    match SHOW_MAIN_WINDOW_HOOK.get() {
+        Some(show) => show(app_handle),
         None => warn!("no main window to show for the nested session"),
     }
     true

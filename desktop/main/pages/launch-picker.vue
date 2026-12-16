@@ -1,7 +1,16 @@
 <template>
   <div class="min-h-full w-full flex flex-col items-center justify-center px-6 py-6">
     <div class="w-full max-w-md">
-      <div class="mb-4">
+      <div v-if="launchError" class="mb-4">
+        <h1 class="text-lg font-semibold font-display text-zinc-100">
+          Couldn't launch this game
+        </h1>
+        <p class="mt-1 text-sm text-red-400">
+          {{ launchError }}
+        </p>
+      </div>
+
+      <div v-else class="mb-4">
         <h1 class="text-lg font-semibold font-display text-zinc-100">
           Choose how to launch
         </h1>
@@ -31,12 +40,13 @@
       </ol>
 
       <button
+        ref="closeButton"
         type="button"
         class="mt-4 inline-flex w-full justify-center rounded-md bg-zinc-800 px-3.5 py-2.5 text-base font-semibold text-zinc-100 shadow-sm ring-1 ring-inset ring-zinc-700 hover:bg-zinc-900"
         :disabled="launching"
         @click="() => cancel()"
       >
-        Cancel
+        {{ launchError ? "Close" : "Cancel" }}
       </button>
     </div>
   </div>
@@ -53,6 +63,10 @@ definePageMeta({
 
 const route = useRoute();
 const gameId = String(route.query.id ?? "");
+// Set when a launch from a drop://launch link already failed (src/lib.rs):
+// this window then only reports why, since Drop's own window stays hidden on
+// such a start and the failure would otherwise show nowhere.
+const launchError = route.query.error ? String(route.query.error) : undefined;
 
 const launchOptions = ref<Array<{ name: string }>>([]);
 const error = ref<string | undefined>();
@@ -136,8 +150,11 @@ async function choose(index: number) {
   await getCurrentWindow().close();
 }
 
+const closeButton = ref<HTMLButtonElement | null>(null);
+
 onMounted(() => {
-  loadOptions();
+  if (launchError) closeButton.value?.focus();
+  else loadOptions();
   window.addEventListener("keydown", onKeydown);
 });
 onUnmounted(() => {

@@ -53,7 +53,7 @@ async function onScaleChange() {
       newSettings: { uiScale: uiScale.value },
     });
   } catch (error) {
-    console.error("Failed to update UI scale setting:", error);
+    reportFailure("Couldn't save the UI scale", error);
   }
 }
 </script>

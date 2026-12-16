@@ -82,7 +82,7 @@ watch(autostartEnabled, async (newValue: boolean) => {
   try {
     await invokeWithTimeout("toggle_autostart", { enabled: newValue });
   } catch (error) {
-    console.error("Failed to toggle autostart:", error);
+    reportFailure("Couldn't change the autostart setting", error);
     // Revert the toggle if it failed
     autostartEnabled.value = !newValue;
   }
@@ -94,7 +94,7 @@ watch(quitOnClose, async (newValue: boolean) => {
       newSettings: { quitOnClose: newValue },
     });
   } catch (error) {
-    console.error("Failed to update quit-on-close setting:", error);
+    reportFailure("Couldn't change what closing the window does", error);
     quitOnClose.value = !newValue;
   }
 });

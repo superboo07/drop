@@ -803,7 +803,7 @@ async function refreshPlaytime() {
       Infinity,
     );
   } catch (e) {
-    console.log("failed to fetch playtime", e);
+    reportFailure("Couldn't load playtime", e);
   }
 }
 
@@ -1015,7 +1015,9 @@ async function resumeDownload() {
   try {
     await invokeWithTimeout("resume_download", { gameId: game.id });
   } catch (e) {
-    console.error(e);
+    // Resuming fetches the game's manifest from the server first, so this
+    // fails whenever the server can't be reached
+    reportFailure(`Couldn't resume downloading "${game.mName}"`, e);
   }
 }
 

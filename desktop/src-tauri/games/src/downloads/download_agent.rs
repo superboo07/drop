@@ -480,6 +480,9 @@ impl GameDownloadAgent {
         self.setup_progress(chunk_len, download_bytes, disk_bytes);
         info!("setup progress objects");
 
+        self.forget_chunks_missing_files(&manifests_chunks, &file_list, &write_set)
+            .await;
+
         let mut completed_chunks = {
             let completed_chunks = lock!(self.dropdata.contexts);
             completed_chunks.clone()
@@ -668,6 +671,77 @@ impl GameDownloadAgent {
 
         self.finish_plan(&plan, file_list);
         Ok(true)
+    }
+
+    /// Un-marks every chunk recorded as done whose files aren't all on disk.
+    ///
+    /// Chunk completions in `.dropdata` outlive the files they wrote: they're
+    /// kept after an install finishes, a file the player deletes doesn't touch
+    /// them, and `start_plan` clears out a file it's about to rewrite without
+    /// touching them either. Trusting them then skips every chunk of the file,
+    /// writes nothing, and fails the same way on every retry (setting the mode
+    /// of a file that isn't there). A file that's on disk is left to
+    /// verification, which catches a wrong one by its hash.
+    async fn forget_chunks_missing_files(
+        &self,
+        manifests_chunks: &[(String, HashMap<String, ChunkData>, [u8; 16])],
+        file_list: &HashMap<String, String>,
+        write_set: &HashSet<String>,
+    ) {
+        let contexts = self.dropdata.get_contexts();
+        // Each done chunk paired with the files it writes in this download.
+        let done: Vec<(String, Vec<String>)> = manifests_chunks
+            .iter()
+            .flat_map(|(version_id, chunks, _)| {
+                chunks
+                    .iter()
+                    .filter(|(id, _)| *contexts.get(*id).unwrap_or(&false))
+                    .map(move |(id, chunk)| {
+                        let files = chunk
+                            .files
+                            .iter()
+                            .filter(|f| {
+                                write_set.contains(&f.filename)
+                                    && file_list.get(&f.filename) == Some(version_id)
+                            })
+                            .map(|f| f.filename.clone())
+                            .collect();
+                        (id.clone(), files)
+                    })
+            })
+            .collect();
+        if done.is_empty() {
+            return;
+        }
+
+        let base_path = self.dropdata.base_path.clone();
+        let stale = tokio::task::spawn_blocking(move || {
+            done.into_iter()
+                .filter(|(_, files)| {
+                    // symlink_metadata: a link Drop wrote counts as present
+                    // even if whatever it points at doesn't exist.
+                    files
+                        .iter()
+                        .any(|f| std::fs::symlink_metadata(base_path.join(f)).is_err())
+                })
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        if stale.is_empty() {
+            return;
+        }
+
+        info!(
+            "{}: {} chunk(s) recorded as done are missing files on disk, fetching them again",
+            self.metadata.id,
+            stale.len()
+        );
+        for id in stale {
+            self.dropdata.set_context(id, false);
+        }
+        self.dropdata.write();
     }
 
     /// An update over an install made before Drop recorded which files it
@@ -905,6 +979,18 @@ impl GameDownloadAgent {
             .await;
             let (hash, metadata) = match hashed {
                 Ok(Ok(v)) => v,
+                // Every chunk reported done, yet the file isn't there: it's as
+                // broken as one with the wrong hash, and is handled the same
+                // way. Skipping it only failed the download further on (at
+                // setting its mode), the same way on every retry.
+                Ok(Err(e)) if e.kind() == io::ErrorKind::NotFound => {
+                    warn!(
+                        "installed file {} is missing after its chunks were written - treating as a corrupted download",
+                        file_path.display()
+                    );
+                    uncovered |= !self.chunks_writing(relative_path, &mut corrupted_chunk_ids);
+                    continue;
+                }
                 Ok(Err(e)) => {
                     warn!("could not hash installed file {}: {e}", file_path.display());
                     continue;
@@ -927,26 +1013,10 @@ impl GameDownloadAgent {
                 );
                 let _ = remove_file(&file_path);
 
-                let dl_info = lock!(self.dl_info);
-                let mut covered = false;
-                if let Some(dl_info) = dl_info.as_ref() {
-                    for manifest in dl_info.manifests.values() {
-                        for (chunk_id, chunk_data) in manifest.chunks.iter() {
-                            if chunk_data
-                                .files
-                                .iter()
-                                .any(|f| &f.filename == relative_path)
-                            {
-                                corrupted_chunk_ids.insert(chunk_id.clone());
-                                covered = true;
-                            }
-                        }
-                    }
-                }
                 // Nothing we were given can rebuild this file, so the
                 // manifest is out of date: a full one is fetched instead of
                 // reporting success with the file missing.
-                uncovered |= !covered;
+                uncovered |= !self.chunks_writing(relative_path, &mut corrupted_chunk_ids);
                 continue;
             }
 
@@ -978,6 +1048,24 @@ impl GameDownloadAgent {
 
         self.dropdata.write();
         Ok(true)
+    }
+
+    /// Adds every chunk that carries `relative_path` to `chunk_ids`. Returns
+    /// whether there was any.
+    fn chunks_writing(&self, relative_path: &str, chunk_ids: &mut HashSet<String>) -> bool {
+        let dl_info = lock!(self.dl_info);
+        let mut covered = false;
+        if let Some(dl_info) = dl_info.as_ref() {
+            for manifest in dl_info.manifests.values() {
+                for (chunk_id, chunk_data) in manifest.chunks.iter() {
+                    if chunk_data.files.iter().any(|f| f.filename == relative_path) {
+                        chunk_ids.insert(chunk_id.clone());
+                        covered = true;
+                    }
+                }
+            }
+        }
+        covered
     }
 
     #[allow(dead_code)]

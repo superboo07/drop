@@ -4,10 +4,21 @@
 //! KeyValues format -- this implements just enough of it to round-trip an
 //! existing file (preserving entries/fields we don't otherwise touch)
 //! while adding one new entry.
+//!
+//! Library art goes where Steam keeps custom art for any app, which is also
+//! where Lutris and the SteamGridDB plugin put it: `config/grid/` next to
+//! shortcuts.vdf, one file per kind, named after the shortcut's app id --
+//! `<appid>p` the portrait capsule, `<appid>` the wide capsule,
+//! `<appid>_hero` the text-free background, `<appid>_logo` the transparent
+//! logo Steam draws over the hero, and `<appid>_icon`, which the shortcut's
+//! own `icon` field points at. Steam reads it at startup.
 
-use std::{fmt, fs, io, path::PathBuf};
+use std::{
+    fmt, fs, io,
+    path::{Path, PathBuf},
+};
 
-use log::info;
+use log::{info, warn};
 
 const BIN_NONE: u8 = 0x00;
 const BIN_STRING: u8 = 0x01;
@@ -39,6 +50,7 @@ pub enum SteamShortcutError {
     Io(io::Error),
     Corrupt(&'static str),
     NoExePath,
+    Image(String),
 }
 
 impl fmt::Display for SteamShortcutError {
@@ -54,6 +66,7 @@ impl fmt::Display for SteamShortcutError {
             SteamShortcutError::NoExePath => {
                 write!(f, "Could not determine Drop's own executable path")
             }
+            SteamShortcutError::Image(msg) => write!(f, "Could not convert artwork: {msg}"),
         }
     }
 }
@@ -321,6 +334,98 @@ fn shortcut_matches_game(fields: &[(String, VdfValue)], game_id: &str) -> bool {
     })
 }
 
+/// A kind of Steam library art, by the suffix Steam gives its file in
+/// `grid/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SteamArtKind {
+    /// 600x900 portrait capsule, the library grid's tile: Drop's cover.
+    Capsule,
+    /// 920x430 wide capsule, used by recents and the shelf: Drop's banner.
+    WideCapsule,
+    /// 3840x1240 background behind the game page header, with no text.
+    Hero,
+    /// Transparent logo Steam draws over the hero.
+    Logo,
+    Icon,
+}
+
+impl SteamArtKind {
+    fn suffix(self) -> &'static str {
+        match self {
+            SteamArtKind::Capsule => "p",
+            SteamArtKind::WideCapsule => "",
+            SteamArtKind::Hero => "_hero",
+            SteamArtKind::Logo => "_logo",
+            SteamArtKind::Icon => "_icon",
+        }
+    }
+}
+
+pub struct SteamArt {
+    pub kind: SteamArtKind,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddToSteamOutcome {
+    /// False when the shortcut was already there and only its art was
+    /// refreshed.
+    pub added: bool,
+    pub art: Vec<SteamArtKind>,
+}
+
+/// Steam only shows PNG and JPEG art from `grid/`; anything else (WebP is
+/// the likely one from an upload) is re-encoded as PNG.
+fn steam_image(bytes: Vec<u8>) -> Result<(Vec<u8>, &'static str), SteamShortcutError> {
+    match image::guess_format(&bytes) {
+        Ok(image::ImageFormat::Png) => Ok((bytes, "png")),
+        Ok(image::ImageFormat::Jpeg) => Ok((bytes, "jpg")),
+        _ => {
+            let decoded = image::load_from_memory(&bytes)
+                .map_err(|e| SteamShortcutError::Image(e.to_string()))?;
+            let mut out = io::Cursor::new(Vec::new());
+            decoded
+                .write_to(&mut out, image::ImageFormat::Png)
+                .map_err(|e| SteamShortcutError::Image(e.to_string()))?;
+            Ok((out.into_inner(), "png"))
+        }
+    }
+}
+
+const ART_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp"];
+
+/// Writes one piece of art, replacing whatever was there for that kind:
+/// with both a `.png` and a `.jpg`, which one Steam shows isn't defined.
+fn write_art(grid: &Path, appid: u32, art: SteamArt) -> Result<PathBuf, SteamShortcutError> {
+    let (bytes, ext) = steam_image(art.bytes)?;
+    let stem = format!("{appid}{}", art.kind.suffix());
+    for other in ART_EXTENSIONS {
+        let old = grid.join(format!("{stem}.{other}"));
+        if *other != ext && old.exists() {
+            fs::remove_file(&old)?;
+        }
+    }
+    let path = grid.join(format!("{stem}.{ext}"));
+    fs::write(&path, bytes)?;
+    Ok(path)
+}
+
+fn shortcut_appid(fields: &[(String, VdfValue)]) -> Option<u32> {
+    fields.iter().find_map(|(key, value)| match value {
+        VdfValue::Int32(v) if key.eq_ignore_ascii_case("appid") => Some(*v as u32),
+        _ => None,
+    })
+}
+
+fn set_field(fields: &mut Vec<(String, VdfValue)>, key: &str, value: VdfValue) {
+    match fields.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(key)) {
+        Some((_, existing)) => *existing = value,
+        None => fields.push((key.to_string(), value)),
+    }
+}
+
 pub fn shortcut_exists(game_id: &str) -> Result<bool, SteamShortcutError> {
     let Some(path) = find_shortcuts_vdf_path() else {
         return Err(SteamShortcutError::NoSteamUserdata);
@@ -331,25 +436,85 @@ pub fn shortcut_exists(game_id: &str) -> Result<bool, SteamShortcutError> {
         .any(|fields| shortcut_matches_game(fields, game_id)))
 }
 
-/// Adds `game_id` to Steam as a non-Steam game shortcut, if it isn't
-/// already present. Launching it from Steam runs Drop (or hands off to an
-/// already-running instance) with `drop://launch/<game_id>` as an
-/// argument/deep link, which starts the game's first launch option.
-pub fn add_game_to_steam(game_id: &str, app_name: &str) -> Result<(), SteamShortcutError> {
+/// Adds `game_id` to Steam as a non-Steam game shortcut with `art` as its
+/// library art. If the shortcut is already there, only its art is
+/// replaced, so adding again picks up art changed on the server since.
+/// Launching it from Steam runs Drop (or hands off to an already-running
+/// instance) with `drop://launch/<game_id>` as an argument/deep link, which
+/// starts the game's first launch option.
+pub fn add_game_to_steam(
+    game_id: &str,
+    app_name: &str,
+    art: Vec<SteamArt>,
+) -> Result<AddToSteamOutcome, SteamShortcutError> {
     let Some(path) = find_shortcuts_vdf_path() else {
         return Err(SteamShortcutError::NoSteamUserdata);
     };
 
     let mut fields_list = read_shortcut_entries(&path)?;
 
-    if fields_list
+    let existing = fields_list
         .iter()
-        .any(|fields| shortcut_matches_game(fields, game_id))
-    {
-        info!("Steam shortcut for {game_id} already exists, not adding again");
-        return Ok(());
+        .position(|fields| shortcut_matches_game(fields, game_id));
+    let added = existing.is_none();
+    let index = match existing {
+        Some(index) => {
+            info!("Steam shortcut for {game_id} already exists, refreshing its art");
+            index
+        }
+        None => {
+            fields_list.push(new_shortcut_entry(game_id, app_name)?);
+            fields_list.len() - 1
+        }
+    };
+
+    let fields = &mut fields_list[index];
+    // Steam names the art after the id in the shortcut; if it ever
+    // rewrote that, the generated one would name files it never reads.
+    let appid =
+        shortcut_appid(fields).ok_or(SteamShortcutError::Corrupt("shortcut has no appid"))?;
+
+    let grid = path
+        .parent()
+        .expect("shortcuts.vdf is always inside a config directory")
+        .join("grid");
+    fs::create_dir_all(&grid)?;
+
+    let mut written = Vec::new();
+    for piece in art {
+        let kind = piece.kind;
+        match write_art(&grid, appid, piece) {
+            Ok(file) => {
+                if kind == SteamArtKind::Icon {
+                    set_field(
+                        fields,
+                        "icon",
+                        VdfValue::Str(file.to_string_lossy().into_owned()),
+                    );
+                }
+                written.push(kind);
+            }
+            // One unreadable image shouldn't cost the shortcut or the rest.
+            Err(e) => warn!("Could not write Steam {kind:?} art for {game_id}: {e}"),
+        }
     }
 
+    write_shortcut_entries(&path, fields_list)?;
+    if added {
+        info!("Added Steam shortcut for {game_id} ({app_name}) with art {written:?}");
+    } else {
+        info!("Refreshed Steam art for {game_id} ({app_name}): {written:?}");
+    }
+    Ok(AddToSteamOutcome {
+        added,
+        art: written,
+    })
+}
+
+fn new_shortcut_entry(
+    game_id: &str,
+    app_name: &str,
+) -> Result<Vec<(String, VdfValue)>, SteamShortcutError> {
     let exe = drop_executable_path()?;
     let quoted_exe = format!("\"{exe}\"");
     let start_dir = dirs::home_dir()
@@ -380,9 +545,5 @@ pub fn add_game_to_steam(game_id: &str, app_name: &str) -> Result<(), SteamShort
         ("DevkitOverrideAppID".to_string(), VdfValue::Int32(0)),
         ("LastPlayTime".to_string(), VdfValue::Int32(0)),
     ];
-    fields_list.push(new_entry);
-
-    write_shortcut_entries(&path, fields_list)?;
-    info!("Added Steam shortcut for {game_id} ({app_name})");
-    Ok(())
+    Ok(new_entry)
 }

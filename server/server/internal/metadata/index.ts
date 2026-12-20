@@ -294,6 +294,8 @@ export class MetadataHandler {
             mIconObjectId: metadata.icon,
             mBannerObjectId: metadata.bannerId,
             mCoverObjectId: metadata.coverId,
+            mHeroObjectId: metadata.heroId ?? null,
+            mLogoObjectId: metadata.logoId ?? null,
             mImageLibraryObjectIds: metadata.images,
 
             publishers: {

@@ -335,6 +335,10 @@
       "metadata": {
         "description": "Drop failed to update the game's metadata: {0}",
         "title": "Failed to update metadata"
+      },
+      "steamArt": {
+        "description": "Drop failed to update the Steam library art: {0}",
+        "title": "Failed to update the Steam library art"
       }
     },
     "invalidBody": "Invalid request body: {0}",
@@ -482,6 +486,8 @@
         "ageRatingsEmpty": "No age ratings set",
         "currentBanner": "banner",
         "currentCover": "cover",
+        "currentHero": "hero",
+        "currentLogo": "logo",
         "deleteImage": "Delete image",
         "editGameDescription": "Game Description",
         "editGameName": "Game Name",
@@ -494,7 +500,40 @@
         "removeAgeRating": "Remove",
         "removeImageCarousel": "Remove image",
         "setBanner": "Set as banner",
-        "setCover": "Set as cover"
+        "setCover": "Set as cover",
+        "setHero": "Set as hero",
+        "setLogo": "Set as logo",
+        "steamArtDescription": "The hero (a wide background with no text on it) and the logo (a transparent image drawn over the hero) become the game's library art when a player adds it to Steam, along with the cover, banner and icon.",
+        "steamGridDb": {
+          "addToLibrary": "Add to library",
+          "animated": "Include animated",
+          "description": "Pick artwork to download into this game's image library. Each kind of art can be set straight away as what it's made for.",
+          "game": "SteamGridDB game",
+          "grid_l": "Wide capsules",
+          "grid_p": "Capsules",
+          "hero": "Heroes",
+          "icon": "Icons",
+          "imported": "Imported",
+          "importing": "Importing…",
+          "loadMore": "Load more",
+          "loading": "Loading…",
+          "logo": "Logos",
+          "noAssets": "SteamGridDB has nothing of this kind for this game.",
+          "noGames": "No matching games on SteamGridDB.",
+          "noKey": "No SteamGridDB API key is set. Add one in {settings}.",
+          "nsfw": "Include NSFW",
+          "open": "SteamGridDB",
+          "search": "Search",
+          "setBanner": "Use as banner",
+          "setCover": "Use as cover",
+          "setHero": "Use as hero",
+          "setIcon": "Use as icon",
+          "setLogo": "Use as logo",
+          "settings": "Admin > Settings > General",
+          "title": "Artwork from SteamGridDB"
+        },
+        "unsetHero": "Unset hero",
+        "unsetLogo": "Unset logo"
       },
       "gameLibrary": "Game Library",
       "gameSelector": {
@@ -858,6 +897,19 @@
         "serverName": "Server name",
         "serverNameDescription": "The name of the server",
         "serverNamePlaceholder": "My Drop Instance",
+        "steamGridDb": {
+          "apiKey": "API key",
+          "configured": "A key is set. It's never shown again; enter a new one to replace it.",
+          "description": "Lets admins pick artwork from SteamGridDB for a game, in the game's image library. Get a key from your {link}.",
+          "failed": "Failed to save the SteamGridDB API key",
+          "link": "SteamGridDB API preferences",
+          "notConfigured": "No key set.",
+          "placeholder": "Paste your SteamGridDB API key",
+          "remove": "Remove key",
+          "replacePlaceholder": "Paste a new key to replace the current one",
+          "save": "Check and save key",
+          "title": "SteamGridDB"
+        },
         "title": "General settings",
         "uploadLogo": "Upload logo"
       },

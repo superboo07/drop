@@ -77,6 +77,7 @@ export const systemACLs = [
   "game:version:delete",
   "game:image:new",
   "game:image:delete",
+  "game:image:steamgriddb",
 
   "company:read",
   "company:update",

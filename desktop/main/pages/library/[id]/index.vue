@@ -3,8 +3,19 @@
     class="mx-auto w-full relative flex flex-col justify-center pt-72 overflow-hidden"
   >
     <div class="absolute inset-0 z-0">
+      <!-- Steam-style: the hero is made to be seen, so it stays sharp; the
+           banner fallback may have text on it, so it's blurred as before. -->
       <img
+        v-if="heroUrl && !heroFailed"
+        :src="heroUrl"
+        alt=""
+        class="w-full h-[24rem] object-cover"
+        @error="heroFailed = true"
+      />
+      <img
+        v-else
         :src="bannerUrl"
+        alt=""
         class="w-full h-[24rem] object-cover blur-sm scale-105"
       />
       <div
@@ -18,6 +29,18 @@
     <div class="relative z-10">
       <div class="px-8">
         <h1
+          v-if="logoUrl && !logoFailed"
+          class="drop-shadow-lg"
+        >
+          <img
+            :src="logoUrl"
+            :alt="game.mName"
+            class="max-h-32 max-w-md object-contain object-left"
+            @error="logoFailed = true"
+          />
+        </h1>
+        <h1
+          v-else
           class="text-5xl text-zinc-100 font-bold font-display drop-shadow-lg"
         >
           {{ game.mName }}
@@ -758,6 +781,24 @@ const { game, status, version } = await useGame(id);
 
 const bannerUrl = await useObject(game.mBannerObjectId);
 
+// The hero and logo the server has for this game, if any. Not part of the
+// cached game data; a failure just means the banner and plain title.
+const libraryArt = await invokeWithTimeout<{
+  heroObjectId: string | null;
+  logoObjectId: string | null;
+}>("fetch_game_library_art", { gameId: game.id }, 5_000).catch((e) => {
+  console.warn("Couldn't fetch the game's hero and logo", e);
+  return { heroObjectId: null, logoObjectId: null };
+});
+const heroUrl = libraryArt.heroObjectId
+  ? useObject(libraryArt.heroObjectId)
+  : undefined;
+const logoUrl = libraryArt.logoObjectId
+  ? useObject(libraryArt.logoObjectId)
+  : undefined;
+const logoFailed = ref(false);
+const heroFailed = ref(false);
+
 const htmlDescription = micromark(game.mDescription);
 
 const installFlowOpen = ref(false);
@@ -1111,17 +1152,42 @@ async function kill() {
   }
 }
 
+const steamArtNames: Record<string, string> = {
+  capsule: "cover",
+  wideCapsule: "banner",
+  hero: "hero",
+  logo: "logo",
+  icon: "icon",
+};
+
 async function addToSteam() {
   try {
-    await invokeWithTimeout("add_to_steam", {
-      gameId: game.id,
-      appName: game.mName,
-    });
+    const outcome = await invokeWithTimeout<{
+      added: boolean;
+      art: string[];
+    }>(
+      "add_to_steam",
+      {
+        gameId: game.id,
+        appName: game.mName,
+      },
+      // Downloads the art first; a 2x hero alone can be several MB.
+      120_000,
+    );
+    const art = outcome.art.map((kind) => steamArtNames[kind] ?? kind);
+    const artText =
+      art.length === 0
+        ? "No artwork could be set."
+        : `Its ${art.length > 1 ? `${art.slice(0, -1).join(", ")} and ${art.at(-1)}` : art[0]} ${art.length > 1 ? "were" : "was"} set as its Steam artwork.`;
     createModal(
       ModalType.Notification,
       {
-        title: "Added to Steam",
-        description: `"${game.mName}" was added as a non-Steam game. Restart Steam if it doesn't show up in your library.`,
+        title: outcome.added ? "Added to Steam" : "Updated Steam artwork",
+        description: `${
+          outcome.added
+            ? `"${game.mName}" was added as a non-Steam game.`
+            : `"${game.mName}" is already in Steam.`
+        } ${artText} Restart Steam to see the changes.`,
         buttonText: "Close",
       },
       (e, c) => c(),

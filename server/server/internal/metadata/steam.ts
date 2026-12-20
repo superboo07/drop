@@ -115,6 +115,7 @@ interface SteamAppDetailsLarge extends SteamAppDetailsSmall {
     library_capsule: string;
     library_capsule_2x: string;
     library_hero: string;
+    library_hero_2x?: string;
     community_icon: string;
     page_background_path: string;
     raw_page_background: string;
@@ -296,11 +297,8 @@ export class SteamProvider implements MetadataProvider {
     context?.progress(10);
 
     context?.logger.info("Processing game images and assets...");
-    const { icon, cover, banner, images } = this._processImages(
-      currentGame,
-      createObject,
-      context,
-    );
+    const { icon, cover, banner, hero, logo, images } =
+      await this._processImages(currentGame, createObject, context);
 
     const released = currentGame.release?.steam_release_date
       ? new Date(currentGame.release.steam_release_date * 1000)
@@ -485,6 +483,8 @@ export class SteamProvider implements MetadataProvider {
       icon,
       bannerId: banner,
       coverId: cover,
+      heroId: hero,
+      logoId: logo,
       images,
     } satisfies GameMetadata;
   }
@@ -712,11 +712,18 @@ export class SteamProvider implements MetadataProvider {
     return result;
   }
 
-  private _processImages(
+  private async _processImages(
     game: SteamAppDetailsLarge,
     createObject: (input: string | Buffer) => string,
     context?: TaskRunContext,
-  ): { icon: string; cover: string; banner: string; images: string[] } {
+  ): Promise<{
+    icon: string;
+    cover: string;
+    banner: string;
+    hero?: string;
+    logo?: string;
+    images: string[];
+  }> {
     const imageURLFormat = game.assets?.asset_url_format;
 
     context?.logger.info("Processing game icon...");
@@ -766,6 +773,35 @@ export class SteamProvider implements MetadataProvider {
 
     const images = [cover, banner];
 
+    // Steam's own library art: the hero is the text-free background, and
+    // the logo is drawn over it. The banner above is the same hero at 1x,
+    // so only fetch it again when there's a sharper copy.
+    let hero: string | undefined;
+    if (game.assets?.library_hero_2x) {
+      context?.logger.info("Found 2x library hero");
+      hero = createObject(
+        this._getImageUrl(game.assets.library_hero_2x, imageURLFormat),
+      );
+      images.push(hero);
+    } else if (game.assets?.library_hero) {
+      hero = banner;
+    }
+
+    // The logo isn't in the store assets; it lives at a fixed path on the
+    // CDN that most, but not all, games fill. An object that fails to fetch
+    // fails the whole import, so check it's there first.
+    let logo: string | undefined;
+    for (const file of ["logo_2x.png", "logo.png"]) {
+      const url = this._getImageUrl(`steam/apps/${game.appid}/${file}`);
+      if (await this._urlExists(url)) {
+        context?.logger.info(`Found library logo (${file})`);
+        logo = createObject(url);
+        images.push(logo);
+        break;
+      }
+    }
+    if (!logo) context?.logger.info("No library logo on Steam");
+
     const screenshots = game.screenshots?.all_ages_screenshots || [];
     screenshots.push(...(game.screenshots?.mature_content_screenshots || []));
     screenshots.sort((a, b) => a.ordinal - b.ordinal);
@@ -782,7 +818,16 @@ export class SteamProvider implements MetadataProvider {
     );
     context?.progress(50);
 
-    return { icon, cover, banner, images };
+    return { icon, cover, banner, hero, logo, images };
+  }
+
+  private async _urlExists(url: string): Promise<boolean> {
+    try {
+      const response = await $fetch.raw(url, { method: "HEAD" });
+      return response.ok;
+    } catch {
+      return false;
+    }
   }
 
   private async _getTagNames(

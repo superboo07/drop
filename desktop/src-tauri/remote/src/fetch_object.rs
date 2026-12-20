@@ -29,8 +29,12 @@ pub async fn fetch_object(
     request: http::Request<Vec<u8>>,
 ) -> Result<Response<Vec<u8>>, CacheError> {
     // Drop leading /
-    let object_id = &request.uri().path()[1..];
+    fetch_object_by_id(&request.uri().path()[1..]).await
+}
 
+/// Fetches a server object (an image, mostly) the same way the `object://`
+/// scheme does, cache included, for code that needs the bytes itself.
+pub async fn fetch_object_by_id(object_id: &str) -> Result<Response<Vec<u8>>, CacheError> {
     let cache_result = get_cached_object::<ObjectCache>(object_id);
     if let Ok(cache_result) = &cache_result
         && !cache_result.has_expired()

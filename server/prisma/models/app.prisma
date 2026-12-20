@@ -11,6 +11,10 @@ model ApplicationSettings {
     serverName String @default("Drop")
     mLogoObjectId String?
 
+    // Admin > Settings > General. Never sent to anyone, admins included:
+    // the API only says whether one is set.
+    steamGridDbApiKey String?
+
     // Admin > Clients > Logs
     clientLogsAutoSend      Boolean @default(true) // accept bundles a client sends on its own
     clientLogsRetentionDays Int     @default(30) // 0 = keep forever

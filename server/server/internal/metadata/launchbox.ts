@@ -452,16 +452,35 @@ export class LaunchBoxProvider implements MetadataProvider {
     );
 
     const placeholder = () => createObject(jdenticon.toPng(id, 512));
+    // One object per URL, so the same picture used in two roles (e.g. the
+    // fanart as both banner and hero) is only fetched and stored once.
+    const byUrl = new Map<string, string>();
+    const objectForUrl = (url: string) => {
+      let objectId = byUrl.get(url);
+      if (!objectId) {
+        objectId = createObject(url);
+        byUrl.set(url, objectId);
+      }
+      return objectId;
+    };
     const objectFor = (url?: string) =>
-      url ? createObject(url) : placeholder();
+      url ? objectForUrl(url) : placeholder();
 
     const coverId = objectFor(cover?.url);
     const bannerId = objectFor(banner?.url ?? cover?.url);
     const icon = objectFor(logo?.url ?? cover?.url);
+    // Steam-style hero/logo: fanart is the text-free background; a banner
+    // usually has the title on it, so it's no hero.
+    const fanart = pickKind(media, "Fanart - Background");
+    const heroId = fanart ? objectForUrl(fanart.url) : undefined;
+    const logoId = logo ? objectForUrl(logo.url) : undefined;
     const images = [
-      ...screenshots.map((m) => createObject(m.url)),
-      ...others.map((m) => createObject(m.url)),
+      ...screenshots.map((m) => objectForUrl(m.url)),
+      ...others.map((m) => objectForUrl(m.url)),
     ];
+    // The logo is filtered out of `others`; keep it in the image library so
+    // it can be managed (and unset) from the admin editor.
+    if (logoId && !images.includes(logoId)) images.push(logoId);
 
     const released = game?.releaseYear
       ? new Date(Date.UTC(game.releaseYear, 0, 1))
@@ -516,6 +535,8 @@ export class LaunchBoxProvider implements MetadataProvider {
       icon,
       bannerId,
       coverId,
+      heroId,
+      logoId,
       images,
     } satisfies GameMetadata;
   }

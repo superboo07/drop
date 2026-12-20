@@ -79,6 +79,8 @@ export const systemACLDescriptions: ObjectFromList<typeof systemACLs> = {
   "game:version:delete": "Delete a version for a game.",
   "game:image:new": "Upload an image for a game.",
   "game:image:delete": "Delete an image for a game.",
+  "game:image:steamgriddb":
+    "Search SteamGridDB for a game's artwork, and import it into the game's image library.",
 
   "company:read": "Fetch companies.",
   "company:create": "Create a new company.",

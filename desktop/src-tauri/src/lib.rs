@@ -309,6 +309,7 @@ pub fn run() {
             fetch_game_status,
             fetch_game_version_options,
             update_game_configuration,
+            fetch_game_library_art,
             #[cfg(target_os = "linux")]
             add_to_steam,
             // Downloads

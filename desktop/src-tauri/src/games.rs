@@ -454,11 +454,135 @@ pub fn update_game_configuration(
     Ok(())
 }
 
+/// The object ids of a game's art, as the server sends them. Read straight
+/// from the server rather than added to the cached `Game`: that is
+/// bitcode-encoded, so a new field would stop old caches decoding (and an
+/// installed game whose cache can't be read gets uninstalled).
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct GameArtIds {
+    #[serde(default)]
+    m_cover_object_id: String,
+    #[serde(default)]
+    m_banner_object_id: String,
+    #[serde(default)]
+    m_icon_object_id: String,
+    #[serde(default)]
+    m_hero_object_id: Option<String>,
+    #[serde(default)]
+    m_logo_object_id: Option<String>,
+}
+
+/// The Steam-style art the game page draws its header from: the hero
+/// behind, the logo over it. Cached on its own key, so offline the page
+/// still has it, and a cache this can't read only costs the hero.
+#[derive(Serialize, Deserialize, Clone, Default, Encode, Decode)]
+#[serde(rename_all = "camelCase")]
+pub struct GameLibraryArt {
+    hero_object_id: Option<String>,
+    logo_object_id: Option<String>,
+}
+
+fn library_art_cache_key(game_id: &str) -> String {
+    format!("game_art/{game_id}")
+}
+
+async fn fetch_game_art_ids(game_id: &str) -> Result<GameArtIds, RemoteAccessError> {
+    let url = generate_url(&["/api/v1/client/game", game_id], &[])?;
+    let response = DROP_CLIENT_ASYNC
+        .get(url)
+        .header("Authorization", generate_authorization_header()?)
+        .send()
+        .await?;
+    if response.status() != 200 {
+        let err = response.json().await?;
+        return Err(RemoteAccessError::InvalidResponse(err));
+    }
+    let ids: GameArtIds = response.json().await?;
+    let art = GameLibraryArt {
+        hero_object_id: ids.m_hero_object_id.clone().filter(|id| !id.is_empty()),
+        logo_object_id: ids.m_logo_object_id.clone().filter(|id| !id.is_empty()),
+    };
+    if let Err(e) = cache_object(&library_art_cache_key(game_id), &art) {
+        warn!("Could not cache {game_id}'s library art: {e}");
+    }
+    Ok(ids)
+}
+
+#[tauri::command]
+pub async fn fetch_game_library_art(game_id: String) -> GameLibraryArt {
+    match fetch_game_art_ids(&game_id).await {
+        Ok(ids) => GameLibraryArt {
+            hero_object_id: ids.m_hero_object_id.filter(|id| !id.is_empty()),
+            logo_object_id: ids.m_logo_object_id.filter(|id| !id.is_empty()),
+        },
+        Err(e) => {
+            warn!("Could not fetch {game_id}'s library art, using the cached copy: {e}");
+            get_cached_object::<GameLibraryArt>(&library_art_cache_key(&game_id))
+                .unwrap_or_default()
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[tauri::command]
-pub fn add_to_steam(
+pub async fn add_to_steam(
     game_id: String,
     app_name: String,
-) -> Result<(), ::client::steam_shortcut::SteamShortcutError> {
-    ::client::steam_shortcut::add_game_to_steam(&game_id, &app_name)
+) -> Result<::client::steam_shortcut::AddToSteamOutcome, ::client::steam_shortcut::SteamShortcutError>
+{
+    use ::client::steam_shortcut::{SteamArt, SteamArtKind, add_game_to_steam};
+
+    let ids = match fetch_game_art_ids(&game_id).await {
+        Ok(ids) => ids,
+        Err(e) => {
+            // Offline: the cached game, plus the hero and logo if the game
+            // page has cached them.
+            warn!("Could not fetch {game_id}'s art from the server, using the cached game: {e}");
+            match get_cached_object::<Game>(&format!("game/{game_id}")) {
+                Ok(game) => {
+                    let art = get_cached_object::<GameLibraryArt>(&library_art_cache_key(
+                        &game_id,
+                    ))
+                    .unwrap_or_default();
+                    GameArtIds {
+                        m_cover_object_id: game.m_cover_object_id,
+                        m_banner_object_id: game.m_banner_object_id,
+                        m_icon_object_id: game.m_icon_object_id,
+                        m_hero_object_id: art.hero_object_id,
+                        m_logo_object_id: art.logo_object_id,
+                    }
+                }
+                Err(_) => GameArtIds::default(),
+            }
+        }
+    };
+
+    // Only the art Drop has: the banner isn't a hero (it may have text on
+    // it, and has the wrong shape), so with no hero set Steam keeps its own.
+    let wanted = [
+        (SteamArtKind::Capsule, Some(ids.m_cover_object_id)),
+        (SteamArtKind::WideCapsule, Some(ids.m_banner_object_id)),
+        (SteamArtKind::Hero, ids.m_hero_object_id),
+        (SteamArtKind::Logo, ids.m_logo_object_id),
+        (SteamArtKind::Icon, Some(ids.m_icon_object_id)),
+    ];
+    let mut art = Vec::new();
+    for (kind, id) in wanted {
+        let Some(id) = id.filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        match remote::fetch_object::fetch_object_by_id(&id).await {
+            Ok(response) if !response.body().is_empty() => art.push(SteamArt {
+                kind,
+                bytes: response.into_body(),
+            }),
+            Ok(_) => warn!("Steam {kind:?} art {id} for {game_id} came back empty"),
+            Err(e) => warn!("Could not fetch Steam {kind:?} art {id} for {game_id}: {e}"),
+        }
+    }
+
+    tauri::async_runtime::spawn_blocking(move || add_game_to_steam(&game_id, &app_name, art))
+        .await
+        .expect("Steam shortcut task panicked")
 }

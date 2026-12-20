@@ -304,8 +304,18 @@
                 <p class="mt-1 text-sm text-zinc-400 max-w-lg">
                   {{ $t("library.admin.game.imageLibraryDescription") }}
                 </p>
+                <p class="mt-1 text-sm text-zinc-400 max-w-lg">
+                  {{ $t("library.admin.game.steamArtDescription") }}
+                </p>
               </div>
-              <div class="flex-shrink-0">
+              <div class="flex-shrink-0 flex gap-2">
+                <button
+                  type="button"
+                  class="relative inline-flex items-center rounded-md bg-zinc-700 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-zinc-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500"
+                  @click="() => (showSteamGridDbModal = true)"
+                >
+                  {{ $t("library.admin.game.steamGridDb.open") }}
+                </button>
                 <button
                   type="button"
                   class="relative inline-flex items-center rounded-md bg-blue-600 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
@@ -343,6 +353,29 @@
                   {{ $t("library.admin.game.setCover") }}
                 </button>
                 <button
+                  v-for="art in steamArtFields"
+                  :key="art.field"
+                  type="button"
+                  :class="
+                    game[art.field] === image
+                      ? 'inline-flex items-center gap-x-1.5 rounded-md bg-zinc-700 px-1.5 py-0.5 text-sm font-semibold text-white shadow-sm hover:bg-zinc-600 transition-all duration-200 hover:scale-105 active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500'
+                      : 'inline-flex items-center gap-x-1.5 rounded-md bg-blue-600 px-1.5 py-0.5 text-sm font-semibold text-white shadow-sm hover:bg-blue-500 transition-all duration-200 hover:scale-105 hover:shadow-lg hover:shadow-blue-500/25 active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600'
+                  "
+                  @click="
+                    () =>
+                      updateSteamArt(
+                        art.field,
+                        game[art.field] === image ? null : image,
+                      )
+                  "
+                >
+                  {{
+                    game[art.field] === image
+                      ? art.unsetLabel()
+                      : art.setLabel()
+                  }}
+                </button>
+                <button
                   type="button"
                   class="inline-flex items-center gap-x-1.5 rounded-md bg-red-600 px-1.5 py-0.5 text-sm font-semibold text-white shadow-sm hover:bg-red-500 transition-all duration-200 hover:scale-105 hover:shadow-lg hover:shadow-red-500/25 active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600"
                   @click="() => deleteImage(image)"
@@ -353,7 +386,9 @@
               <div
                 v-if="
                   image === game.mBannerObjectId ||
-                  image === game.mCoverObjectId
+                  image === game.mCoverObjectId ||
+                  image === game.mHeroObjectId ||
+                  image === game.mLogoObjectId
                 "
                 class="absolute bottom-0 left-0 flex flex-row gap-x-1 p-1"
               >
@@ -367,6 +402,14 @@
                       [
                         $t('library.admin.game.currentCover'),
                         image === game.mCoverObjectId,
+                      ],
+                      [
+                        $t('library.admin.game.currentHero'),
+                        image === game.mHeroObjectId,
+                      ],
+                      [
+                        $t('library.admin.game.currentLogo'),
+                        image === game.mLogoObjectId,
                       ],
                     ] as const
                   ).filter((e) => e[1])"
@@ -387,6 +430,12 @@
       endpoint="/api/v1/admin/game/image"
       :multiple="true"
       @upload="(result: GameModel) => uploadAfterImageUpload(result)"
+    />
+    <GameEditorSteamGridDB
+      v-model="showSteamGridDbModal"
+      :game-id="game.id"
+      :game-name="game.mName"
+      @imported="(result: GameModel) => afterSteamGridDbImport(result)"
     />
     <ModalTemplate v-model="showAddCarouselModal">
       <template #default>
@@ -892,20 +941,69 @@ async function updateCoverImage(id: string) {
   }
 }
 
+const steamArtFields = [
+  {
+    field: "mHeroObjectId",
+    setLabel: () => t("library.admin.game.setHero"),
+    unsetLabel: () => t("library.admin.game.unsetHero"),
+  },
+  {
+    field: "mLogoObjectId",
+    setLabel: () => t("library.admin.game.setLogo"),
+    unsetLabel: () => t("library.admin.game.unsetLogo"),
+  },
+] as const;
+
+async function updateSteamArt(
+  field: (typeof steamArtFields)[number]["field"],
+  id: string | null,
+) {
+  try {
+    const result = await $dropFetch(`/api/v1/admin/game/:id`, {
+      method: "PATCH",
+      params: {
+        id: game.value.id,
+      },
+      body: {
+        [field]: id,
+      } satisfies PatchGameBody,
+    });
+    game.value[field] = result[field];
+  } catch (e) {
+    createModal(
+      ModalType.Notification,
+      {
+        title: t("errors.game.steamArt.title"),
+        description: t("errors.game.steamArt.description", [
+          (e as H3Error)?.statusMessage ?? t("errors.unknown"),
+        ]),
+        buttonText: t("common.close"),
+      },
+      (e, c) => c(),
+    );
+  }
+}
+
 async function deleteImage(id: string) {
   try {
-    const { mBannerObjectId, mImageLibraryObjectIds } = await $dropFetch(
-      "/api/v1/admin/game/image",
-      {
-        method: "DELETE",
-        body: {
-          gameId: game.value.id,
-          imageId: id,
-        },
+    const {
+      mBannerObjectId,
+      mCoverObjectId,
+      mHeroObjectId,
+      mLogoObjectId,
+      mImageLibraryObjectIds,
+    } = await $dropFetch("/api/v1/admin/game/image", {
+      method: "DELETE",
+      body: {
+        gameId: game.value.id,
+        imageId: id,
       },
-    );
+    });
     game.value.mImageLibraryObjectIds = mImageLibraryObjectIds;
     game.value.mBannerObjectId = mBannerObjectId;
+    game.value.mCoverObjectId = mCoverObjectId;
+    game.value.mHeroObjectId = mHeroObjectId;
+    game.value.mLogoObjectId = mLogoObjectId;
   } catch (e) {
     createModal(
       ModalType.Notification,
@@ -924,6 +1022,21 @@ async function deleteImage(id: string) {
 async function uploadAfterImageUpload(result: GameModel) {
   if (!game.value) return;
   game.value.mImageLibraryObjectIds = result.mImageLibraryObjectIds;
+}
+
+const showSteamGridDbModal = ref(false);
+
+// An import can also have set the image as one of the game's roles.
+function afterSteamGridDbImport(result: GameModel) {
+  game.value.mImageLibraryObjectIds = result.mImageLibraryObjectIds;
+  game.value.mCoverObjectId = result.mCoverObjectId;
+  game.value.mBannerObjectId = result.mBannerObjectId;
+  game.value.mHeroObjectId = result.mHeroObjectId;
+  game.value.mLogoObjectId = result.mLogoObjectId;
+  if (game.value.mIconObjectId !== result.mIconObjectId) {
+    game.value.mIconObjectId = result.mIconObjectId;
+    coreMetadataIconUrl.value = useObject(result.mIconObjectId);
+  }
 }
 
 function addImageToCarousel(id: string) {

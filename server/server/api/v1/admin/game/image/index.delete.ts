@@ -28,6 +28,8 @@ export default defineEventHandler<{
       mBannerObjectId: true,
       mImageLibraryObjectIds: true,
       mCoverObjectId: true,
+      mHeroObjectId: true,
+      mLogoObjectId: true,
     },
   });
 
@@ -47,6 +49,10 @@ export default defineEventHandler<{
   if (game.mCoverObjectId === imageId) {
     game.mCoverObjectId = game.mImageLibraryObjectIds[0];
   }
+  // Optional, so there's nothing to fall back to: Steam would rather have
+  // no hero than some arbitrary other image stretched into one.
+  if (game.mHeroObjectId === imageId) game.mHeroObjectId = null;
+  if (game.mLogoObjectId === imageId) game.mLogoObjectId = null;
 
   const result = (
     await prisma.game.updateManyAndReturn({
@@ -57,11 +63,15 @@ export default defineEventHandler<{
         mBannerObjectId: game.mBannerObjectId,
         mImageLibraryObjectIds: game.mImageLibraryObjectIds,
         mCoverObjectId: game.mCoverObjectId,
+        mHeroObjectId: game.mHeroObjectId,
+        mLogoObjectId: game.mLogoObjectId,
       },
       select: {
         mBannerObjectId: true,
         mImageLibraryObjectIds: true,
         mCoverObjectId: true,
+        mHeroObjectId: true,
+        mLogoObjectId: true,
       },
     })
   ).at(0);

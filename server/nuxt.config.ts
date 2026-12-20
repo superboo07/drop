@@ -286,6 +286,8 @@ export default defineNuxtConfig({
           "https://images.pcgamingwiki.com",
           "https://images.igdb.com",
           "https://*.steamstatic.com",
+          // SteamGridDB picker thumbnails (Admin > game > image library)
+          "https://*.steamgriddb.com",
         ],
       },
       strictTransportSecurity: false,

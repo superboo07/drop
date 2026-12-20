@@ -40,6 +40,11 @@ model Game {
   mIconObjectId           String // linked to objects in s3
   mBannerObjectId         String // linked to objects in s3
   mCoverObjectId          String
+  // Steam-style library art. The hero is a wide background with no text on
+  // it, which the logo (a transparent image) is drawn over; neither is the
+  // banner. Optional: not every metadata source has them.
+  mHeroObjectId           String?
+  mLogoObjectId           String?
   mImageCarouselObjectIds String[] @default([]) // linked to below array
   mImageLibraryObjectIds  String[] // linked to objects in s3
 

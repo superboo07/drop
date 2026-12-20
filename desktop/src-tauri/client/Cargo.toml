@@ -8,6 +8,8 @@ bitcode = "*"
 crc32fast = "1"
 database = { version = "*", path = "../database" }
 dirs = "6.0.0"
+# Re-encodes Steam art that isn't PNG/JPEG, which is all Steam reads from grid/
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
 log = "*"
 keyvalues-parser = "0.2.3"
 serde = { version = "*", features = ["derive"] }

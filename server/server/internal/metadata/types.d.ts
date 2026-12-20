@@ -55,6 +55,11 @@ export interface GameMetadata {
   icon: ObjectReference;
   bannerId: ObjectReference;
   coverId: ObjectReference;
+  // Steam-style library art: a text-free wide background, and a transparent
+  // logo drawn over it. Left out when the source has nothing of the kind;
+  // the banner is not a stand-in for the hero.
+  heroId?: ObjectReference;
+  logoId?: ObjectReference;
   images: ObjectReference[];
 }
 
